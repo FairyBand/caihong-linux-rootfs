@@ -59,10 +59,14 @@ if (( ${#copr_records[@]} == 0 )); then
 	failed=1
 fi
 for package in caihong-audio caihong-device-support caihong-firmware caihong-kernel-updater \
-	caihong-qbootctl caihong-ssc libcamera libcamera-ipa libavcodec-free; do
+	caihong-qbootctl caihong-ssc libcamera libcamera-gstreamer libavcodec-free; do
 	printf '%s\n' "${copr_records[@]}" | grep -q "^$package " ||
 		{ echo "build metadata does not list Copr package $package" >&2; failed=1; }
 done
+if printf '%s\n' "${copr_records[@]}" | grep -Eq '^libcamera-ipa( |$)'; then
+	echo "build metadata still lists the obsolete software ISP package libcamera-ipa" >&2
+	failed=1
+fi
 # Standalone camera applications are left out; GNOME uses Snapshot via PipeWire.
 if printf '%s\n' "${copr_records[@]}" | grep -Eq '^(plasma-camera|libcamera-qcam)(-debuginfo|-debugsource)? '; then
 	echo "build metadata lists an excluded camera application" >&2
@@ -116,12 +120,20 @@ else
 			failed=1
 		fi
 	fi
-	for module in qcom_camera_icp qcom-camera-icp-bps; do
+	for module in qcom-camss sc820cs sc1320cs qcom_camera_icp qcom-camera-icp-bps; do
 		if ! find "$module_dir" -type f -name "$module.ko" -print -quit | grep -q .; then
 			echo "missing Fedora camera module: $module" >&2
 			failed=1
 		fi
 	done
+fi
+if [[ -e $target/usr/lib64/libcamera/ipa/ipa_soft_simple.so || -e $target/usr/lib/libcamera/ipa/ipa_soft_simple.so || -e $target/usr/libexec/libcamera/soft_ipa_proxy || -e $target/usr/share/libcamera/ipa/simple/sc820cs.yaml || -e $target/usr/share/libcamera/ipa/simple/sc1320cs.yaml ]]; then
+	echo "software ISP payload is still installed" >&2
+	failed=1
+fi
+if ! grep -qx 'software_isp=disabled' "$target/usr/share/caihong/libcamera-build-info" 2>/dev/null || ! grep -qx 'isp_backend=qcom-camera-icp-bps' "$target/usr/share/caihong/libcamera-build-info" 2>/dev/null; then
+	echo "libcamera build info does not record the hardware ISP" >&2
+	failed=1
 fi
 (( failed == 0 )) || exit 1
 echo "verified Caihong Fedora rootfs: $target"

@@ -18,10 +18,10 @@ module_tree=${MODULE_TREE:-"$project_dir/modules-current"}
 copr_repo=${COPR_REPO:-fairyband/caihong}
 copr_repo_id="copr:copr.fedorainfracloud.org:${copr_repo//\//:}"
 # Install every binary package in the Copr by default, including devel and
-# debug packages, except the standalone camera applications below. GNOME uses
-# Snapshot through PipeWire, and nothing depends on Plasma Camera or qcam. Set
+# debug packages, except standalone camera applications and the obsolete
+# software-ISP IPA subpackage. GNOME uses Snapshot through PipeWire. Set
 # COPR_EXCLUDE_REGEX to omit further names.
-copr_app_exclude_regex='^(plasma-camera|libcamera-qcam)(-debuginfo|-debugsource)?$'
+copr_app_exclude_regex='^(plasma-camera|libcamera-qcam|libcamera-ipa)(-debuginfo|-debugsource)?$'
 copr_exclude_regex=$copr_app_exclude_regex${COPR_EXCLUDE_REGEX:+|$COPR_EXCLUDE_REGEX}
 # Repository priority 10 beats Fedora's default 99: a package name present in
 # the Copr is always taken from the Copr, even when Fedora has a newer EVR.
@@ -195,7 +195,7 @@ echo "installing Fedora packages and Caihong prerequisites"
 chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --setopt=install_weak_deps=False \
 	dnf5-plugins selinux-policy-targeted policycoreutils policycoreutils-python-utils \
 	NetworkManager bluez bluez-tools dnsmasq e2fsprogs hostapd iio-sensor-proxy \
-	libqmi libqrtr-glib protobuf-c openssh-server alsa-utils
+	libqmi libqrtr-glib protobuf-c openssh-server alsa-utils python3-gobject
 
 # Enable Copr before any libcamera package enters the image, so the solver
 # cannot first install Fedora's implementation and leave a mixed transaction.
@@ -288,13 +288,34 @@ package=
 	fail "caihong-device-support did not install the Copr priority override"
 chroot "$rootfs" "${chroot_env[@]}" dnf5 clean all
 
+# Hardware ISP owns the camera path. Drop distribution or older Copr software
+# ISP payloads even if a previous package still owns them.
+echo "removing software ISP leftovers"
+if chroot "$rootfs" rpm -q libcamera-ipa >/dev/null 2>&1; then
+	chroot "$rootfs" rpm -e --nodeps libcamera-ipa
+fi
+obsolete_isp=(
+	usr/lib/libcamera/ipa/ipa_soft_simple.so
+	usr/lib/libcamera/ipa/ipa_soft_simple.so.sign
+	usr/lib64/libcamera/ipa/ipa_soft_simple.so
+	usr/lib64/libcamera/ipa/ipa_soft_simple.so.sign
+	usr/lib/libcamera/soft_ipa_proxy
+	usr/lib64/libcamera/soft_ipa_proxy
+	usr/libexec/libcamera/soft_ipa_proxy
+	usr/share/libcamera/ipa/simple/sc1320cs.yaml
+	usr/share/libcamera/ipa/simple/sc820cs.yaml
+)
+for path in "${obsolete_isp[@]}"; do
+	rm -f -- "$rootfs/$path"
+done
+
 echo "installing matching kernel modules"
 rm -rf -- "$rootfs/usr/lib/modules"
 CAIHONG_EXPECTED_RELEASE="$kernel_release" \
 	"$project_dir/scripts/install-caihong-modules.sh" "$module_tree" "$rootfs"
 pen_module=$(find "$rootfs/usr/lib/modules/$kernel_release" -name caihong_pen_power.ko -print -quit)
 [[ -n $pen_module ]] || fail "installed module tree has no caihong_pen_power.ko"
-install -D -m 0644 "$pen_module" "$rootfs/usr/local/lib/caihong/caihong_pen_power.ko"
+rm -f -- "$rootfs/usr/local/lib/caihong/caihong_pen_power.ko"
 
 echo "installing kernel and boot metadata"
 install -d -m 0755 "$rootfs/usr/lib/linux-caihong"
@@ -319,7 +340,7 @@ systemctl --root="$rootfs" enable NetworkManager.service bluetooth.service sshd.
 	iio-sensor-proxy.service caihong-ssc.service caihong-grow-rootfs.service caihong-bluetooth-autostart.service \
 	caihong-hardware-mac.service caihong-mark-boot-successful.service caihong-hotspot.service \
 	caihong-pen-autoconnect.timer caihong-pen-charge.timer caihong-pen-pair.timer \
-	caihong-kernel-install.service 2>/dev/null || true
+	caihong-keyboard.service caihong-kernel-install.service 2>/dev/null || true
 systemctl --root="$rootfs" set-default graphical.target
 cat > "$rootfs/etc/fstab" <<'EOF'
 LABEL=linux / ext4 rw,noatime 0 1
