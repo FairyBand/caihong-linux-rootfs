@@ -1,6 +1,6 @@
 # Fedora 适配 caihong-v7.3 与硬件 Camera ICP/BPS
 
-记录日期：2026-11-01。状态：rootfs `fedora` 已推送 `d034c78`；kernel payload 已发到 rolling release；Copr 规格在 `9701490`，目标包都已构建成功。Fedora rootfs 镜像还没打：本机 `sudo` 需要指纹终端，当前会话无法提供。
+状态：升级**未完成**。Copr 目标包已全部构建成功，但实机 `dnf upgrade` 卡在 `libcamera-ipa-debuginfo` 的依赖死锁上，一个包都没装。使用方要求只记录问题和现状，不再继续修。见 [7.2 → 7.3 就地升级记录](2026-11-01_fedora-v73-inplace-upgrade.md)。
 
 这份记录取代 [2026-10-21 的阻塞笔记](2026-10-21_libcamera-upstream-hardware-isp.md)。那份笔记依据的是当时公开的 `caihong-v7.2`（`8ad1569fc902`）和 FairyBand libcamera `66fe6611` / `6ec90877`：里面没有 ICP/BPS 驱动，simple pipeline 会建 `SoftwareIsp`。那些输入已经过时。`CAMERA_HARDWARE_ISP.md` 里写的 Linux `fc2d40df549f` 等提交不在 Fedora 当时跟踪的 7.2 历史上，不能当作这次构建的来源。
 
@@ -75,5 +75,8 @@
 ## 还没做
 
 1. Copr 已成功，仓库元数据在 2026-11-01 14:27 UTC 更新。libcamera `11240675` `1:0.7.2-103.caihong`（没有 `libcamera-ipa`），device-support `11240676` `0.1.0-105.caihong`，kernel-updater `11240678` `0.1.0-102.caihong`，qbootctl `11240679`，ssc `11240680` `0.1.0-104.caihong`，audio `11240681` `0.1.0-104.caihong`，obs `11240682`，kernel-payload `11240684` `7.3.0_gad6d37f6d42a-1.caihong`，firmware `11240730` `0.1.0-105.caihong`。修固件哈希时先关掉了这些包的 webhook，只重建 firmware，然后再打开；`ffmpeg` 保持关闭。
-2. 在本机用 root 跑 `scripts/package-fedora-rootfs.sh`。它会在生成 sparse 镜像前调用 `scripts/verify-fedora-rootfs.sh`。非交互 `sudo` 读不到指纹，这次没有开始。
+2. ~~在本机用 root 跑 `scripts/package-fedora-rootfs.sh`。~~ 使用方已否决重新烧写 rootfs 镜像（会清掉 `/home`、已装软件和 `linux` 文件系统），这台平板的升级路径改为就地升级：刷新 Copr 用户态，再单独写当前槽位的 boot 镜像。脚本仍会调用 `scripts/verify-fedora-rootfs.sh`，非交互 `sudo` 读不到指纹的问题也还在，但这一步对本机升级已不是必需。
+
 3. 实机确认：前后摄硬件 ISP（`cam` / Snapshot）、休眠后的 USB 与充电、蓝牙键盘功能键、手写笔充电、Wi-Fi、Iris 编码。是否做 GNOME 版的缩放模式触摸校准，留给使用方决定。
+
+> 实机就地升级卡在 `libcamera-ipa-debuginfo` 的依赖死锁上，`dnf upgrade` 一个包都没装。细节、证据和备查处置见 [7.2 → 7.3 就地升级记录](2026-11-01_fedora-v73-inplace-upgrade.md)。

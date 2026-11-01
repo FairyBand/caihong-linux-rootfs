@@ -212,6 +212,21 @@ sudo dnf upgrade --refresh
 就总是从 Copr 安装它，即使 Fedora 提供更高的版本。仍从 Fedora 安装的同名包可用
 `sudo dnf distro-sync` 切换为 Copr 构建。
 
+### 从 0.7.2-102 升级时的已知阻塞
+
+`libcamera-ipa-debuginfo-1:0.7.2-102.caihong` 带一条精确依赖
+`libcamera-debuginfo = 1:0.7.2-102.caihong`，而 libcamera 103 已不再提供
+`libcamera-ipa` 子包，`Obsoletes: libcamera-ipa` 也不覆盖它的 debuginfo。DNF
+因此无法求解事务，`sudo dnf upgrade` 会打印一个 Problem 后什么都不装。
+
+```sh
+sudo dnf remove libcamera-ipa-debuginfo
+sudo dnf upgrade --refresh
+```
+
+它只是调试符号，删掉不影响相机。细节见
+[就地升级记录](plan/2026-11-01_fedora-v73-inplace-upgrade.md)。
+
 内核更新由两个包完成。`caihong-kernel-payload` 包含某个内核版本的 Image、DTB、
 boot 镜像和模块，它由内核发布归档构建，不在普通 Copr 源码构建中生成。
 `caihong-kernel-updater` 提供 `caihong-kernel-install`，用于启动

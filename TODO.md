@@ -30,6 +30,13 @@
   full manual brightness range.
 - [ ] Fix front and back camera capture. OBS can enumerate both devices, but
   both produce black frames, and the upstream ISP software does not resolve it.
+- [ ] Unblock the 7.3 in-place upgrade: `libcamera-ipa-debuginfo-1:0.7.2-102.caihong`
+  still requires `libcamera-debuginfo = 1:0.7.2-102.caihong`, but libcamera 103 no
+  longer ships an `libcamera-ipa` subpackage, so `dnf upgrade` cannot solve the
+  transaction and installs nothing. The spec's `Obsoletes: libcamera-ipa` does not
+  cover `libcamera-ipa-debuginfo`. Either remove that debuginfo package on the
+  device or extend the Obsoletes in `libcamera-caihong.spec`. See
+  [the in-place upgrade record](plan/2026-11-01_fedora-v73-inplace-upgrade.md).
 
 ## Medium priority
 
