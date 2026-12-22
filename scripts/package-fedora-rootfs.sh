@@ -244,7 +244,7 @@ fi
 # Install runtime binary packages published in the selected repo, so a
 # package added to the Copr reaches the next image without editing this
 # script.  The Fedora KDE source image already contains Fedora builds
-# of some of these names (libcamera, ffmpeg-free libraries), so the exact Copr
+# of some of these names (libcamera), so the exact Copr
 # builds are installed with rpm: --oldpackage replaces a newer Fedora EVR and
 # --replacefiles is required because the device packages intentionally own a
 # few files also shipped by Fedora (for example /etc/bluetooth/main.conf).
@@ -318,11 +318,15 @@ else
 fi
 # Use the distribution multimedia stack. Fedora's free build lacks native
 # H.264/HEVC decoding, so add RPM Fusion Free's ABI-matched codec overlay.
-# Repo release RPM is the official RPM Fusion HTTPS bootstrap; subsequent
-# RPM transactions use the repository's signing key and normal GPG checks.
+# Trust the RPM Fusion key distributed by Fedora's signed distribution-gpg-keys
+# before installing the release RPM; keep signature checks enabled.
 # Do NOT install a custom libavcodec, obsolete FFmpeg override, or OBS plugin.
 [[ ! -e $rootfs/etc/dnf/repos.override.d/99-caihong-ffmpeg.repo ]] || fail "unexpected retired FFmpeg repo override in fresh image"
-chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install \
+chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install distribution-gpg-keys
+chroot "$rootfs" "${chroot_env[@]}" rpmkeys --import \
+    /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-2020 \
+    /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-45
+chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --setopt=localpkg_gpgcheck=1 \
     https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm
 chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --allowerasing \
     ffmpeg-free libavcodec-freeworld libva-utils gstreamer1-plugins-bad-free obs-studio
