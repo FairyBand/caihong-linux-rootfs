@@ -19,6 +19,8 @@ grep -qx 'distribution=fedora' "$target/etc/caihong-rootfs-build-info" 2>/dev/nu
 grep -qx 'LABEL=linux / ext4 rw,noatime 0 1' "$target/etc/fstab" 2>/dev/null || { echo "root filesystem fstab entry is not configured for LABEL=linux" >&2; failed=1; }
 for path in \
 	etc/selinux/config \
+	usr/lib64/dri/qcom_drv_video.so usr/lib64/dri/msm_drv_video.so \
+	usr/share/caihong/vaapi-build-info \
 	usr/lib/systemd/system/caihong-perf-tune.service \
 	usr/lib/systemd/system/caihong-resume.service \
 	usr/lib/systemd/user/caihong-display-input.service \
@@ -60,6 +62,12 @@ if ! grep -qsE '^priority=[0-9]+$' "$target/etc/dnf/repos.override.d/90-caihong-
 	failed=1
 fi
 fi
+if [[ $(readlink "$target/usr/lib64/dri/msm_drv_video.so") != qcom_drv_video.so ]]; then
+    echo "missing MSM VA-API alias" >&2; failed=1
+fi
+if [[ -e $target/etc/dnf/repos.override.d/99-caihong-ffmpeg.repo ]]; then
+    echo "retired custom FFmpeg override is present" >&2; failed=1
+fi
 # The builder records every Copr package it installed, with the Copr EVR.
 mapfile -t copr_records < <(sed -n 's/^copr_package=//p' "$target/etc/caihong-rootfs-build-info" 2>/dev/null)
 if (( ${#copr_records[@]} == 0 )); then
@@ -67,7 +75,7 @@ if (( ${#copr_records[@]} == 0 )); then
 	failed=1
 fi
 for package in caihong-audio caihong-device-support caihong-firmware caihong-kernel-updater \
-	caihong-qbootctl caihong-ssc libcamera libcamera-gstreamer libavcodec-free; do
+	caihong-qbootctl caihong-ssc libcamera libcamera-gstreamer qcom-va-driver; do
 	printf '%s\n' "${copr_records[@]}" | grep -q "^$package " ||
 		{ echo "build metadata does not list Copr package $package" >&2; failed=1; }
 done
@@ -82,9 +90,12 @@ fi
 if ! command -v rpm >/dev/null 2>&1; then
 	echo "rpm is required to verify installed Fedora packages" >&2; failed=1
 else
-	for package in plasma-desktop plasma-workspace sddm konsole fcitx5 fcitx5-chinese-addons; do
+	for package in plasma-desktop plasma-workspace sddm konsole fcitx5 fcitx5-chinese-addons ffmpeg-free libavcodec-freeworld libva-utils obs-studio; do
 		rpm --root "$target" -q "$package" >/dev/null 2>&1 || { echo "missing KDE package $package" >&2; failed=1; }
 	done
+	if rpm --root "$target" -q obs-studio-plugin-v4l2m2m >/dev/null 2>&1; then
+        echo "retired V4L2 OBS plugin is present" >&2; failed=1
+    fi
 	if rpm --root "$target" -q libcamera-ipa-debuginfo >/dev/null 2>&1; then
 		echo "obsolete libcamera-ipa-debuginfo present" >&2; failed=1
 	fi

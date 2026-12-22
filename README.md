@@ -6,7 +6,7 @@ This branch is a clean-image development target; it does not upgrade an existing
 
 - The content source is the official Fedora KDE Desktop 45 ARM raw disk (45-1.4, pinned SHA-256). It is converted to a direct-root ext4 image, not a generic PC installation.
 - Kernel source pinned to Osilvfe/linux `176d74a46def` (7.3 device branch). Fedora SELinux support and Android container prerequisites are resolved and checked by the build.
-- Reuses modular device RPMs from the `fedora45-kde` branch of FairyBand/caihong-fedora-rpms, including camera hardware ISP, Iris FFmpeg 9.0.3 port and OBS plugin.
+- Reuses modular device RPMs from the `fedora45-kde` branch of FairyBand/caihong-fedora-rpms, including camera hardware ISP and the upstream Qualcomm Iris VA-API driver. Uses Fedora FFmpeg plus RPM Fusion Free codec overlay and stock OBS; no custom FFmpeg/V4L2 patches.
 - Selectively integrates upstream pen/pogo idle adjustments, UFS tuning, s2idle and display input mapping. For safety, Wi-Fi detach during suspend is opt-in until Fedora hardware validation. No fixed user account or production Copr/release credentials.
 - KDE OSK and Droidloom are separately maintained, experimental packages. Baseline image does not automatically enable them or Android services. See RPM branch for packaging and hardware limitations.
 

@@ -261,7 +261,7 @@ else
 fi
 mapfile -t copr_packages < "$copr_list.names"
 (( ${#copr_packages[@]} > 0 )) || fail "Copr $copr_repo lists no installable packages"
-for package in caihong-device-support caihong-firmware caihong-kernel-updater caihong-ssc libcamera; do
+for package in caihong-device-support caihong-firmware caihong-kernel-updater caihong-ssc libcamera qcom-va-driver; do
 	grep -qx -- "$package" "$copr_list.names" || fail "Copr $copr_repo does not provide $package"
 done
 package=
@@ -316,6 +316,26 @@ if [[ -n $local_rpm_dir ]]; then
 else
 	[[ -f "$rootfs/etc/dnf/repos.override.d/90-caihong-copr.repo" ]] || fail "missing preview Copr override"
 fi
+# Use the distribution multimedia stack. Fedora's free build lacks native
+# H.264/HEVC decoding, so add RPM Fusion Free's ABI-matched codec overlay.
+# Repo release RPM is the official RPM Fusion HTTPS bootstrap; subsequent
+# RPM transactions use the repository's signing key and normal GPG checks.
+# Do NOT install a custom libavcodec, obsolete FFmpeg override, or OBS plugin.
+[[ ! -e $rootfs/etc/dnf/repos.override.d/99-caihong-ffmpeg.repo ]] || fail "unexpected retired FFmpeg repo override in fresh image"
+chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install \
+    https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm
+chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --allowerasing \
+    ffmpeg-free libavcodec-freeworld libva-utils gstreamer1-plugins-bad-free obs-studio
+# Verify codec availability in userspace, without pretending a CI machine
+# has the Qualcomm VPU. Actual VA decode/encode is a separate hardware test.
+chroot "$rootfs" "${chroot_env[@]}" ffmpeg -hide_banner -decoders > "$work_dir/ffmpeg-decoders"
+chroot "$rootfs" "${chroot_env[@]}" ffmpeg -hide_banner -encoders > "$work_dir/ffmpeg-encoders"
+for decoder in h264 hevc; do
+    grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+$decoder[[:space:]]" "$work_dir/ffmpeg-decoders" || fail "stock FFmpeg lacks $decoder decoder"
+done
+for encoder in h264_vaapi hevc_vaapi; do
+    grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+$encoder[[:space:]]" "$work_dir/ffmpeg-encoders" || fail "stock FFmpeg lacks $encoder encoder"
+done
 chroot "$rootfs" "${chroot_env[@]}" dnf5 clean all
 
 # Hardware ISP owns the camera path. Drop distribution or older Copr software
@@ -402,7 +422,7 @@ if (( resolver_saved )); then cp -a --no-dereference "$work_dir/resolv.conf.orig
 for api in dev proc sys run; do umount --lazy "$rootfs/$api"; done
 umount --lazy "$rootfs"; rootfs_mounted=0
 
-printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=45\ndesktop=kde\n' > "$rootfs/etc/caihong-rootfs-build-info"
+printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=45\ndesktop=kde\nvideo_backend=qcom-vaapi\n' > "$rootfs/etc/caihong-rootfs-build-info"
 printf 'copr=%s\nselinux_mode=%s\nkernel_release=%s\n' "$copr_repo" "$selinux_mode" "$kernel_release" >> "$rootfs/etc/caihong-rootfs-build-info"
 if [[ -n $local_rpm_dir ]]; then printf 'package_source=local-ci\n' >> "$rootfs/etc/caihong-rootfs-build-info"; fi
 cat "$copr_installed" >> "$rootfs/etc/caihong-rootfs-build-info"
