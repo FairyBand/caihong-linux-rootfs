@@ -52,7 +52,7 @@ case $(uname -m) in
 		;;
 esac
 
-required_tools=(awk blkid chroot curl depmod du e2fsck findmnt img2simg losetup lsblk partx
+required_tools=(awk blkid chroot cmp curl depmod du e2fsck findmnt img2simg simg2img resize2fs losetup lsblk partx
 	mkfs.ext4 modprobe mount mountpoint rsync sha256sum systemctl truncate umount
 	xz zstd)
 for tool in "${required_tools[@]}"; do command -v "$tool" >/dev/null 2>&1 || fail "missing host tool: $tool"; done
@@ -426,6 +426,29 @@ rsync -aHAX --numeric-ids "$rootfs/" "$image_mount/"; sync -f "$image_mount"
 umount "$image_mount"; image_mounted=0; e2fsck -fn "$raw_image"
 rm -rf -- "$rootfs"
 [[ $(blkid -s LABEL -o value "$raw_image") == linux ]] || fail "wrong ext4 label"
-if (( sparse_image )); then img2simg "$raw_image" "$temporary"; else mv "$raw_image" "$temporary"; fi
+# Verify the *actual* flash payload, not merely the pre-conversion ext4.
+# Keep normal img2simg mode: zero-filled blocks must be represented as data,
+# not filesystem holes that can leave stale bytes on a reused partition.
+raw_sha256=$(sha256sum "$raw_image" | awk '{print $1}')
+printf 'raw_ext4_sha256=%s\n' "$raw_sha256" >> "$release_dir/caihong-rootfs-build-info"
+roundtrip="$work_dir/roundtrip.ext4"
+if (( sparse_image )); then
+    img2simg "$raw_image" "$temporary"
+    simg2img "$temporary" "$roundtrip"
+    cmp "$raw_image" "$roundtrip" || fail "sparse image roundtrip differs from source ext4"
+else
+    mv "$raw_image" "$temporary"
+    cp --reflink=auto --sparse=always "$temporary" "$roundtrip"
+fi
+echo "checking filesystem integrity of final flash payload"
+e2fsck -fn "$roundtrip"
+# Test growth on an expendable copy only; never alter the packed image.
+# This demonstrates e2fsprogs can enlarge the image after flashing, without
+# claiming to reproduce the tablet firmware or its kernel.
+echo "testing ext4 growth on a larger disposable backing file"
+truncate -s "$((image_bytes + 4 * 1024 * 1024 * 1024))" "$roundtrip"
+resize2fs "$roundtrip"
+e2fsck -fn "$roundtrip"
+rm -f "$roundtrip"
 mv -- "$temporary" "$output"
 echo "created Fedora rootfs: $output"; du -h "$output"; sha256sum "$output"
