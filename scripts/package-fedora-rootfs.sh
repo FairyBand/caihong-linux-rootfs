@@ -348,7 +348,12 @@ skip_if_unavailable=0
 includepkgs=denial,denial-flutter-engine,denial-plugin-manager
 EOF
     # Do not use --allowerasing: the user's functional KDE must survive.
-    chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --from-repo=denial denial-0.7.6 denial-flutter-engine
+    # The upstream repository tracks its current beta, dropping old NEVRs.
+    # Query/install the current signed compatible pair and record exact EVRs
+    # in build metadata instead of assuming a previously published version
+    # is still indexed by DNF.
+    chroot "$rootfs" "${chroot_env[@]}" dnf5 repoquery --repo=denial --latest-limit=1 --arch=aarch64,noarch --queryformat='%{name} %{version}-%{release}.%{arch}\n' denial denial-flutter-engine
+    chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --from-repo=denial denial denial-flutter-engine
     chroot "$rootfs" rpm -q denial denial-flutter-engine
 fi
 chroot "$rootfs" "${chroot_env[@]}" dnf5 clean all
