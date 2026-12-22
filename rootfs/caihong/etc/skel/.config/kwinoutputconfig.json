@@ -1,0 +1,44 @@
+[
+  {
+    "data": [
+      {
+        "connectorName": "DSI-1",
+        "automaticBrightness": true,
+        "autoBrightnessCurve": [
+          0.0,
+          8.96,
+          30.8,
+          71.4,
+          512.0,
+          952.5,
+          1304.0,
+          1651.5,
+          1867.3333333333333,
+          7030.0,
+          40000.0
+        ]
+      }
+    ],
+    "name": "outputs"
+  },
+  {
+    "data": [
+      {
+        "lidClosed": false,
+        "outputs": [
+          {
+            "enabled": true,
+            "outputIndex": 0,
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "priority": 1,
+            "replicationSource": ""
+          }
+        ]
+      }
+    ],
+    "name": "setups"
+  }
+]

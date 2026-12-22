@@ -21,6 +21,8 @@ for path in \
 	etc/selinux/config \
 	usr/lib64/dri/qcom_drv_video.so usr/lib64/dri/msm_drv_video.so \
 	usr/share/caihong/vaapi-build-info \
+	usr/bin/plasma-camera usr/sbin/caihong-npu-info usr/lib/systemd/system/plasmalogin.service \
+	usr/lib/systemd/user/caihong-lockscreen-vkbd.service \
 	usr/lib/systemd/system/caihong-perf-tune.service \
 	usr/lib/systemd/system/caihong-resume.service \
 	usr/lib/systemd/user/caihong-display-input.service \
@@ -35,7 +37,7 @@ for path in \
 	usr/lib/firmware/updates/qcom/sm8650/SM8650-MTP-tplg.bin \
 	usr/lib/firmware/updates/qcom/sm8650/CAMERA_ICP.mbn \
 	usr/lib/udev/rules.d/99-caihong-flashlight.rules \
-	etc/modules-load.d/caihong.conf; do
+	usr/lib/modules-load.d/caihong.conf; do
 	require_path "$path"
 done
 if ! grep -qx 'MemorySleepMode=s2idle' \
@@ -46,7 +48,7 @@ fi
 for module in snd-pcm snd-pcm-dmaengine snd-soc-core snd-q6apm q6prm \
 	q6apm-dai q6apm-lpass-dais snd-soc-wcd939x-sdw snd-soc-aw88261 \
 	snd-soc-sc8280xp; do
-	if ! grep -Eq "^${module//-/_}$|^$module$" "$target/etc/modules-load.d/caihong.conf"; then
+	if ! grep -Eq "^${module//-/_}$|^$module$" "$target/usr/lib/modules-load.d/caihong.conf"; then
 		echo "Fedora audio module is not listed for boot loading: $module" >&2
 		failed=1
 	fi
@@ -75,7 +77,7 @@ if (( ${#copr_records[@]} == 0 )); then
 	failed=1
 fi
 for package in caihong-audio caihong-device-support caihong-firmware caihong-kernel-updater \
-	caihong-qbootctl caihong-ssc libcamera libcamera-gstreamer qcom-va-driver; do
+	caihong-qbootctl caihong-ssc caihong-npu libcamera libcamera-gstreamer plasma-camera power-profiles-daemon qcom-va-driver kde-osk caihong-adbd caihong-toolbox; do
 	printf '%s\n' "${copr_records[@]}" | grep -q "^$package " ||
 		{ echo "build metadata does not list Copr package $package" >&2; failed=1; }
 done
@@ -90,10 +92,16 @@ fi
 if ! command -v rpm >/dev/null 2>&1; then
 	echo "rpm is required to verify installed Fedora packages" >&2; failed=1
 else
-	for package in plasma-desktop plasma-workspace sddm konsole fcitx5 fcitx5-chinese-addons ffmpeg-free libavcodec-freeworld libva-utils obs-studio; do
+	for package in plasma-desktop plasma-workspace plasma-login-manager plasma-keyboard plasma-setup konsole fcitx5 fcitx5-chinese-addons ffmpeg-free libavcodec-freeworld libva-utils obs-studio; do
 		rpm --root "$target" -q "$package" >/dev/null 2>&1 || { echo "missing KDE package $package" >&2; failed=1; }
 	done
-	if rpm --root "$target" -q obs-studio-plugin-v4l2m2m >/dev/null 2>&1; then
+	if rpm --root "$target" -q gnome-shell >/dev/null 2>&1; then
+        echo "GNOME desktop in fresh KDE image" >&2; failed=1
+    fi
+    if [[ $(readlink "$target/etc/systemd/system/display-manager.service") != */plasmalogin.service ]]; then
+        echo "Plasma Login Manager is not the default" >&2; failed=1
+    fi
+    if rpm --root "$target" -q obs-studio-plugin-v4l2m2m >/dev/null 2>&1; then
         echo "retired V4L2 OBS plugin is present" >&2; failed=1
     fi
 	if rpm --root "$target" -q libcamera-ipa-debuginfo >/dev/null 2>&1; then

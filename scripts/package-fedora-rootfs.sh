@@ -24,7 +24,7 @@ copr_repo_id="copr:copr.fedorainfracloud.org:${copr_repo//\//:}"
 # QCam remains available for hardware ISP validation.
 copr_app_exclude_regex='(-debuginfo|-debugsource|-devel)$|^libcamera-ipa($|-)'
 [[ ${INCLUDE_DROIDLOOM:-0} == 1 ]] || copr_app_exclude_regex+='|^droidloom-'
-[[ ${INCLUDE_KDE_OSK:-0} == 1 ]] || copr_app_exclude_regex+='|^kde-osk($|-)'
+[[ ${INCLUDE_KDE_OSK:-1} == 1 ]] || copr_app_exclude_regex+='|^kde-osk($|-)'
 copr_exclude_regex=$copr_app_exclude_regex${COPR_EXCLUDE_REGEX:+|$COPR_EXCLUDE_REGEX}
 # Repository priority 10 beats Fedora's default 99: a package name present in
 # the Copr is always taken from the Copr, even when Fedora has a newer EVR.
@@ -209,7 +209,7 @@ chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --setopt=install_weak_deps=F
 	dnf5-plugins selinux-policy-targeted policycoreutils policycoreutils-python-utils \
 	NetworkManager bluez bluez-tools dnsmasq e2fsprogs hostapd iio-sensor-proxy \
 	libqmi libqrtr-glib protobuf-c openssh-server alsa-utils python3-gobject \
-	fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk konsole sddm plasma-desktop
+	fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk konsole plasma-login-manager plasma-keyboard plasma-setup plasma-desktop
 
 # Enable Copr before any libcamera package enters the image, so the solver
 # cannot first install Fedora's implementation and leave a mixed transaction.
@@ -232,22 +232,8 @@ elif ! chroot "$rootfs" "${chroot_env[@]}" dnf5 copr enable --assumeyes "$copr_r
 	> "$rootfs/etc/yum.repos.d/caihong-copr.repo"
 fi
 
-# Keep the device integration that is not packaged in Copr.  The Copr
-# transaction below runs after this overlay, so paths owned by an RPM use the
-# packaged implementation rather than a stale local duplicate.
-echo "overlaying Caihong userspace"
-rsync -aHAX --numeric-ids --chown=0:0 "$project_dir/rootfs/caihong/" "$rootfs/"
-if [[ -x $rootfs/usr/sbin/resize2fs ]]; then
-	sed -i 's#/usr/bin/resize2fs#/usr/sbin/resize2fs#' "$rootfs/etc/systemd/system/caihong-grow-rootfs.service"
-fi
-
-# Install runtime binary packages published in the selected repo, so a
-# package added to the Copr reaches the next image without editing this
-# script.  The Fedora KDE source image already contains Fedora builds
-# of some of these names (libcamera), so the exact Copr
-# builds are installed with rpm: --oldpackage replaces a newer Fedora EVR and
-# --replacefiles is required because the device packages intentionally own a
-# few files also shipped by Fedora (for example /etc/bluetooth/main.conf).
+# Every device file is staged by the RPM once. The fresh image is not an
+# overlay of the historic GNOME rootfs.
 copr_setopt=(--setopt="$copr_repo_id.priority=$copr_priority")
 copr_list=$work_dir/copr-packages
 chroot "$rootfs" "${chroot_env[@]}" dnf5 repoquery --refresh --quiet "${copr_setopt[@]}" \
@@ -261,7 +247,7 @@ else
 fi
 mapfile -t copr_packages < "$copr_list.names"
 (( ${#copr_packages[@]} > 0 )) || fail "Copr $copr_repo lists no installable packages"
-for package in caihong-device-support caihong-firmware caihong-kernel-updater caihong-ssc libcamera qcom-va-driver; do
+for package in caihong-device-support caihong-firmware caihong-kernel-updater caihong-ssc caihong-npu libcamera plasma-camera power-profiles-daemon qcom-va-driver caihong-toolbox caihong-adbd; do
 	grep -qx -- "$package" "$copr_list.names" || fail "Copr $copr_repo does not provide $package"
 done
 package=
@@ -273,29 +259,17 @@ fi
 echo "installing ${#copr_packages[@]} Copr packages: ${copr_packages[*]}"
 [[ -z $skipped ]] || echo "skipping Copr packages matching $copr_exclude_regex: $skipped"
 
-rpm_stage=/tmp/caihong-copr-rpms
-copr_key_stage=/tmp/caihong-copr-key.gpg
-if [[ -z $local_rpm_dir ]]; then
-	curl --fail --location --retry 4 --output "$rootfs$copr_key_stage" \
-		"https://download.copr.fedorainfracloud.org/results/$copr_repo/pubkey.gpg"
-	chroot "$rootfs" "${chroot_env[@]}" rpm --import "$copr_key_stage"
-fi
-rm -rf -- "$rootfs$rpm_stage"
-install -d -m 0755 "$rootfs$rpm_stage"
-chroot "$rootfs" "${chroot_env[@]}" dnf5 download --resolve "${copr_setopt[@]}" \
-	--from-repo="$copr_repo_id" --destdir="$rpm_stage" "${copr_packages[@]}"
-mapfile -t downloaded_rpms < <(find "$rootfs$rpm_stage" -mindepth 1 -maxdepth 1 -type f -name '*.rpm' -printf '%f\n')
-(( ${#downloaded_rpms[@]} > 0 )) || fail "Copr download produced no RPMs"
-rpm_args=()
-for rpm_file in "${downloaded_rpms[@]}"; do
-	# dnf5 download may include source RPMs when resolving a Copr package;
-	# they are not installable rootfs content and must not shadow the binary.
-	[[ $rpm_file == *.src.rpm ]] && continue
-	rpm_args+=("$rpm_stage/$rpm_file")
+# Resolve dependencies through DNF; do not overwrite files owned by
+# Fedora packages using --replacefiles or bypass the dependency solver.
+chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --allowerasing "${copr_setopt[@]}" \
+    --from-repo="$copr_repo_id" "${copr_packages[@]}"
+# Install device-specific defaults that overlap distribution-owned files
+# only in this freshly assembled image; the RPM owns its source defaults.
+defaults="$rootfs/usr/share/caihong/defaults"
+for path in etc/bluetooth/main.conf etc/xdg/bluedevilglobalrc etc/xdg/xdg-desktop-portal/kde-portals.conf usr/share/alsa/ucm2/conf.d/sm8650/SM8650-MTP.conf; do
+    install -Dpm 0644 "$defaults/$path" "$rootfs/$path"
 done
-chroot "$rootfs" "${chroot_env[@]}" rpm -U --replacefiles --replacepkgs --oldpackage "${rpm_args[@]}"
-rm -rf -- "$rootfs$rpm_stage" "$rootfs$copr_key_stage"
-
+chroot "$rootfs" "${chroot_env[@]}" kwriteconfig6 --file /etc/xdg/kwinrc --group Wayland --key InputMethod /usr/share/applications/org.fcitx.Fcitx5.desktop
 # Every Copr package must now be installed in exactly the Copr EVR.
 copr_installed=$work_dir/copr-installed
 : > "$copr_installed"
@@ -381,19 +355,6 @@ install -m 0644 "$release_dir/caihong-boot-linux-$kernel_release.img" "$rootfs/u
 install -m 0644 "$release_dir/caihong-boot-userdata-$kernel_release.img" "$rootfs/usr/lib/linux-caihong/boot-userdata.img"
 printf '%s\n' "$kernel_release" > "$rootfs/usr/lib/linux-caihong/kernel-release"
 
-# Remove exact duplicate /etc units copied with the historic overlay. An /etc
-# copy would shadow updated RPM-owned unit files in /usr/lib. Leave locally
-# differing units untouched; all shipped config is scoped to this new image.
-for unit in "$rootfs"/etc/systemd/system/caihong-*.service "$rootfs"/etc/systemd/system/caihong-*.timer "$rootfs"/etc/systemd/user/caihong-*.service; do
-    [[ -f $unit && ! -L $unit ]] || continue
-    relative=${unit#"$rootfs/etc/"}
-    if [[ -f $rootfs/usr/lib/$relative ]] && cmp -s "$unit" "$rootfs/usr/lib/$relative"; then
-        rm -f -- "$unit"
-    fi
-done
-# Remove broken overlay symlinks before systemctl generates RPM-backed ones.
-find "$rootfs/etc/systemd/system" -type l -lname '../caihong-*' -exec sh -c 'for p; do [ -e "$p" ] || rm -f -- "$p"; done' sh {} +
-
 echo "configuring Fedora SELinux and systemd"
 selinux_config="$rootfs/etc/selinux/config"
 if [[ -f $selinux_config ]]; then
@@ -407,13 +368,13 @@ fi
 touch "$rootfs/.autorelabel"
 systemctl --root="$rootfs" enable --force NetworkManager.service bluetooth.service sshd.service \
 	iio-sensor-proxy.service caihong-ssc.service caihong-grow-rootfs.service caihong-bluetooth-autostart.service \
-	caihong-hardware-mac.service caihong-mark-boot-successful.service caihong-hotspot.service \
+	caihong-hardware-mac.service caihong-mark-boot-successful.service \
 	caihong-pen-autoconnect.timer caihong-pen-charge.timer caihong-pen-pair.timer \
-	caihong-keyboard.service caihong-kernel-install.service 2>/dev/null || true
+	caihong-keyboard.service caihong-charge.service caihong-greeter-autosleep.service power-profiles-daemon.service fstrim.timer
 systemctl --root="$rootfs" enable caihong-perf-tune.service caihong-resume.service
-systemctl --root="$rootfs" --global enable caihong-display-input.service caihong-volume-wake.service
-systemctl --root="$rootfs" disable gdm.service 2>/dev/null || true
-systemctl --root="$rootfs" enable --force sddm.service
+systemctl --root="$rootfs" --global enable caihong-display-input.service caihong-volume-wake.service caihong-lockscreen-vkbd.service
+systemctl --root="$rootfs" disable gdm.service sddm.service tuned.service tuned-ppd.service caihong-hotspot.service caihong-adbd.service caihong-autocharge.service caihong-kernel-install.service 2>/dev/null || true
+systemctl --root="$rootfs" enable --force plasmalogin.service
 systemctl --root="$rootfs" set-default graphical.target
 cat > "$rootfs/etc/fstab" <<'EOF'
 LABEL=linux / ext4 rw,noatime 0 1
@@ -426,7 +387,7 @@ if (( resolver_saved )); then cp -a --no-dereference "$work_dir/resolv.conf.orig
 for api in dev proc sys run; do umount --lazy "$rootfs/$api"; done
 umount --lazy "$rootfs"; rootfs_mounted=0
 
-printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=45\ndesktop=kde\nvideo_backend=qcom-vaapi\n' > "$rootfs/etc/caihong-rootfs-build-info"
+printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=45\ndesktop=kde\nlogin_manager=plasmalogin\nvideo_backend=qcom-vaapi\n' > "$rootfs/etc/caihong-rootfs-build-info"
 printf 'copr=%s\nselinux_mode=%s\nkernel_release=%s\n' "$copr_repo" "$selinux_mode" "$kernel_release" >> "$rootfs/etc/caihong-rootfs-build-info"
 if [[ -n $local_rpm_dir ]]; then printf 'package_source=local-ci\n' >> "$rootfs/etc/caihong-rootfs-build-info"; fi
 cat "$copr_installed" >> "$rootfs/etc/caihong-rootfs-build-info"

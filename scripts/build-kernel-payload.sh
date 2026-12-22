@@ -95,6 +95,7 @@ install -d -m 0755 "$stage/modules"
 # Copy instead of hard-linking: the staging directory may live on a different
 # filesystem than the build tree, and hard links across devices fail.
 cp -a -- "$module_tree/lib/modules/$release" "$stage/modules/$release"
+rm -f -- "$stage/modules/$release/build" "$stage/modules/$release/source"
 
 # Reproducible ordering and ownership: Copr builds the same bytes for the same
 # input, which keeps a rebuild from looking like a new package.

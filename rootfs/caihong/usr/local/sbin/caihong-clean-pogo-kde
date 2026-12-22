@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+set -eu
+
+config=${XDG_CONFIG_HOME:-$HOME/.config}/kglobalshortcutsrc
+
+# PowerDevil keeps the generic keyboard-backlight actions in the user's
+# shortcut file even when the hardware action is unsupported.  Caihong's Pogo
+# has no keyboard backlight, so remove only those stale actions.
+[ -f "$config" ] || exit 0
+tmp=$(mktemp "${config}.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+sed \
+	-e '/^Decrease Keyboard Brightness=/d' \
+	-e '/^Increase Keyboard Brightness=/d' \
+	-e '/^Toggle Keyboard Backlight=/d' \
+	"$config" > "$tmp"
+cmp -s "$tmp" "$config" && exit 0
+chmod --reference="$config" "$tmp"
+mv -f "$tmp" "$config"
+trap - EXIT
+
+# A running KGlobalAccel instance caches the old action list.  Reloading the
+# two affected user services is safe during boot and makes the change visible
+# without requiring a second login.
+systemctl --user try-restart plasma-powerdevil.service \
+	plasma-plasmashell.service 2>/dev/null || true

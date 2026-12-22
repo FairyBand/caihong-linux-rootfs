@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Caihong Pogo keyboard compatibility
+Exec=/usr/local/sbin/caihong-clean-pogo-kde
+OnlyShowIn=KDE;
+NoDisplay=true
