@@ -352,7 +352,7 @@ EOF
     # Query/install the current signed compatible pair and record exact EVRs
     # in build metadata instead of assuming a previously published version
     # is still indexed by DNF.
-    chroot "$rootfs" "${chroot_env[@]}" dnf5 repoquery --repo=denial --latest-limit=1 --arch=aarch64,noarch --queryformat='%{name} %{version}-%{release}.%{arch}\n' denial denial-flutter-engine
+    chroot "$rootfs" "${chroot_env[@]}" dnf5 -y repoquery --repo=denial --latest-limit=1 --arch=aarch64,noarch --queryformat='%{name} %{version}-%{release}.%{arch}\n' denial denial-flutter-engine
     chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --from-repo=denial denial denial-flutter-engine
     chroot "$rootfs" rpm -q denial denial-flutter-engine
 fi
