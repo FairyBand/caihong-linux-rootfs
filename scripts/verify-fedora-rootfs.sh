@@ -89,27 +89,31 @@ fi
 if printf '%s\n' "${copr_records[@]}" | grep -Eq '(-debuginfo|-debugsource|-devel) '; then
 	echo "build metadata contains development/debug payloads" >&2; failed=1
 fi
-if ! command -v rpm >/dev/null 2>&1; then
-	echo "rpm is required to verify installed Fedora packages" >&2; failed=1
+# Query the target Fedora RPM database with Fedora's own rpm and macros.
+# The Ubuntu build host's rpm can use a different database path/backend,
+# falsely reporting that every installed package is absent.
+rpm_target() { chroot "$target" /usr/bin/rpm "$@"; }
+if ! rpm_target -q rpm >/dev/null 2>&1; then
+	echo "cannot query target Fedora RPM database (run as root with AArch64 execution support)" >&2; failed=1
 else
 	for package in plasma-desktop plasma-workspace plasma-login-manager plasma-keyboard plasma-setup konsole fcitx5 fcitx5-chinese-addons ffmpeg-free libavcodec-freeworld libva-utils obs-studio; do
-		rpm --root "$target" -q "$package" >/dev/null 2>&1 || { echo "missing KDE package $package" >&2; failed=1; }
+		rpm_target -q "$package" >/dev/null 2>&1 || { echo "missing KDE package $package" >&2; failed=1; }
 	done
-	if rpm --root "$target" -q gnome-shell >/dev/null 2>&1; then
+	if rpm_target -q gnome-shell >/dev/null 2>&1; then
         echo "GNOME desktop in fresh KDE image" >&2; failed=1
     fi
     if [[ $(readlink "$target/etc/systemd/system/display-manager.service") != */plasmalogin.service ]]; then
         echo "Plasma Login Manager is not the default" >&2; failed=1
     fi
-    if rpm --root "$target" -q obs-studio-plugin-v4l2m2m >/dev/null 2>&1; then
+    if rpm_target -q obs-studio-plugin-v4l2m2m >/dev/null 2>&1; then
         echo "retired V4L2 OBS plugin is present" >&2; failed=1
     fi
-	if rpm --root "$target" -q libcamera-ipa-debuginfo >/dev/null 2>&1; then
+	if rpm_target -q libcamera-ipa-debuginfo >/dev/null 2>&1; then
 		echo "obsolete libcamera-ipa-debuginfo present" >&2; failed=1
 	fi
 	for record in "${copr_records[@]}"; do
 		package=${record%% *} expected=${record#* }
-		package_evr=$(rpm --root "$target" -q --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' "$package" 2>/dev/null || true)
+		package_evr=$(rpm_target -q --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' "$package" 2>/dev/null || true)
 		if [[ $package_evr != "$expected" ]]; then
 			echo "Copr package $package is ${package_evr:-not installed}, expected $expected" >&2
 			failed=1

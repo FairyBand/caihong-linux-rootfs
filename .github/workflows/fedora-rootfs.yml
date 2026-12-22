@@ -132,6 +132,8 @@ jobs:
           test -s release/KERNEL_RELEASE
           sudo -E env FORCE=1 SELINUX_MODE="${{ inputs.selinux_mode || 'permissive' }}" \
             MODULE_TREE="$PWD/modules-current" RELEASE_DIR="$PWD/release" \
+            ROOTFS_SOURCE_COMMIT="$(git rev-parse HEAD)" \
+            RPM_SOURCE_COMMIT="$(git -C preview-rpms rev-parse HEAD)" \
             LOCAL_RPM_DIR="$PWD/preview-rpm-output" scripts/package-fedora-rootfs.sh
           sudo chown -R "$USER:$USER" release
 
@@ -143,8 +145,20 @@ jobs:
           boot="release/caihong-boot-linux-${kernel_release}.img"
           test -f "$rootfs" -a -f "$boot"
           file "$rootfs" "$boot"
+          python3 - "$rootfs" release/caihong-rootfs-build-info <<'PY'
+          import struct, sys
+          with open(sys.argv[1], "rb") as f:
+              magic, major, _, filehdr, chunkhdr, blk_sz, total_blks, _, _ = struct.unpack("<I4H4I", f.read(28))
+          assert magic == 0xed26ff3a and major == 1 and filehdr >= 28 and chunkhdr >= 12 and blk_sz > 0 and blk_sz % 4 == 0
+          size = blk_sz * total_blks
+          with open(sys.argv[2]) as f:
+              info = dict(line.strip().split("=", 1) for line in f if "=" in line)
+          assert size == int(info["expanded_ext4_bytes"])
+          print(f"Verified expanded ext4 size: {size} bytes")
+          PY
+          cat release/caihong-rootfs-build-info
           sha256sum "$rootfs" "$boot" \
-            "release/caihong-boot-userdata-${kernel_release}.img" \
+            "release/caihong-boot-userdata-${kernel_release}.img" release/caihong-rootfs-build-info \
             > release/SHA256SUMS.fedora
           cat release/SHA256SUMS.fedora
 
@@ -159,6 +173,7 @@ jobs:
             release/caihong-kernel-payload-*.tar.zst
             release/SHA256SUMS.boot
             release/SHA256SUMS.fedora
+            release/caihong-rootfs-build-info
             release/KERNEL_RELEASE
             release/KERNEL_PAYLOAD
             release/config-*

@@ -382,7 +382,7 @@ EOF
 printf 'caihong\n' > "$rootfs/etc/hostname"
 printf 'LANG=en_US.UTF-8\n' > "$rootfs/etc/locale.conf"
 
-rm -f -- "$rootfs/usr/bin/qemu-aarch64-static" "$rootfs/etc/resolv.conf"
+rm -f -- "$rootfs/etc/resolv.conf"
 if (( resolver_saved )); then cp -a --no-dereference "$work_dir/resolv.conf.original" "$rootfs/etc/resolv.conf"; fi
 for api in dev proc sys run; do umount --lazy "$rootfs/$api"; done
 umount --lazy "$rootfs"; rootfs_mounted=0
@@ -391,14 +391,26 @@ printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_releas
 printf 'copr=%s\nselinux_mode=%s\nkernel_release=%s\n' "$copr_repo" "$selinux_mode" "$kernel_release" >> "$rootfs/etc/caihong-rootfs-build-info"
 if [[ -n $local_rpm_dir ]]; then printf 'package_source=local-ci\n' >> "$rootfs/etc/caihong-rootfs-build-info"; fi
 cat "$copr_installed" >> "$rootfs/etc/caihong-rootfs-build-info"
+for revision in ROOTFS_SOURCE_COMMIT RPM_SOURCE_COMMIT; do
+    value=${!revision:-}
+    if [[ -n $value ]]; then
+        [[ $value =~ ^[0-9a-f]{40}$ ]] || fail "invalid source revision: $revision"
+        printf '%s=%s\n' "${revision,,}" "$value" >> "$rootfs/etc/caihong-rootfs-build-info"
+    fi
+done
 chmod 0644 "$rootfs/etc/caihong-rootfs-build-info"
 rm -f -- "$rootfs/etc/machine-id"; : > "$rootfs/etc/machine-id"
 "$project_dir/scripts/verify-fedora-rootfs.sh" "$rootfs"
+# Keep the build-only emulator until target rpm queries finish on x86 hosts.
+rm -f -- "$rootfs/usr/bin/qemu-aarch64-static"
 
 used_bytes=$(du -sx --block-size=1 "$rootfs" | awk 'NR == 1 { print $1 }')
 percent_free=$((used_bytes * image_slack_percent / 100)); minimum_free=$((image_min_free_mib * 1024 * 1024))
 free_bytes=$((percent_free > minimum_free ? percent_free : minimum_free)); required_bytes=$((used_bytes + free_bytes))
 round_bytes=$((256 * 1024 * 1024)); image_bytes=$(((required_bytes + round_bytes - 1) / round_bytes * round_bytes))
+printf 'expanded_ext4_bytes=%s\n' "$image_bytes" >> "$rootfs/etc/caihong-rootfs-build-info"
+install -m 0644 "$rootfs/etc/caihong-rootfs-build-info" "$release_dir/caihong-rootfs-build-info"
+echo "expanded ext4 image size: $image_bytes bytes"
 mkdir -p "$image_mount"; truncate -s "$image_bytes" "$raw_image"
 mkfs.ext4 -q -F -L linux -m 0 -E lazy_itable_init=0,lazy_journal_init=0 "$raw_image"
 mount -o loop "$raw_image" "$image_mount"; image_mounted=1
