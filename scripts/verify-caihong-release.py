@@ -179,10 +179,12 @@ def main() -> int:
         expected_root,
         "rootfstype=ext4",
         "rootwait",
-        "rw",
+        "ro",
     ):
         if token not in tokens:
             raise VerificationError(f"missing direct-root command-line token: {token}")
+    if "rw" in tokens:
+        raise VerificationError("root must start read-only for systemd fsck")
     if any(token.startswith("rdinit=") or token.startswith("root=LABEL=") for token in tokens):
         raise VerificationError("command line references the removed initramfs path")
 

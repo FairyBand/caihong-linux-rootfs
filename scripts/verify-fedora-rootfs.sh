@@ -16,12 +16,14 @@ grep -qx 'ID=fedora' "$target/usr/lib/os-release" 2>/dev/null || { echo "rootfs 
 grep -qx 'SELINUXTYPE=targeted' "$target/etc/selinux/config" 2>/dev/null || { echo "SELinux targeted policy is not configured" >&2; failed=1; }
 grep -Eq '^SELINUX=(permissive|enforcing)$' "$target/etc/selinux/config" 2>/dev/null || { echo "invalid SELinux mode" >&2; failed=1; }
 grep -qx 'distribution=fedora' "$target/etc/caihong-rootfs-build-info" 2>/dev/null || { echo "missing Fedora build metadata" >&2; failed=1; }
-grep -qx 'LABEL=linux / ext4 rw,noatime 0 1' "$target/etc/fstab" 2>/dev/null || { echo "root filesystem fstab entry is not configured for LABEL=linux" >&2; failed=1; }
+grep -qx 'LABEL=linux / ext4 rw,noatime,x-systemd.growfs 0 1' "$target/etc/fstab" 2>/dev/null || { echo "root filesystem fstab entry is not configured for LABEL=linux" >&2; failed=1; }
 for path in \
 	etc/selinux/config \
 	usr/lib64/dri/qcom_drv_video.so usr/lib64/dri/msm_drv_video.so \
 	usr/share/caihong/vaapi-build-info \
 	usr/bin/plasma-camera usr/sbin/caihong-npu-info usr/lib/systemd/system/plasmalogin.service \
+	usr/lib/systemd/system/systemd-fsck-root.service usr/lib/systemd/system/systemd-growfs-root.service \
+	usr/lib/systemd/systemd-growfs \
 	usr/lib/systemd/user/caihong-lockscreen-vkbd.service \
 	usr/lib/systemd/system/caihong-perf-tune.service \
 	usr/lib/systemd/system/caihong-resume.service \
@@ -119,6 +121,26 @@ else
 			failed=1
 		fi
 	done
+fi
+# KDE-only device helpers must not be pulled into Denial's generic session.
+for unit in caihong-display-input.service caihong-volume-wake.service caihong-lockscreen-vkbd.service; do
+    [[ -L "$target/etc/systemd/user/plasma-workspace.target.wants/$unit" ]] || missing "etc/systemd/user/plasma-workspace.target.wants/$unit"
+    if [[ -L "$target/etc/systemd/user/graphical-session.target.wants/$unit" ]]; then
+        echo "KDE-only helper enabled in generic graphical session: $unit" >&2; failed=1
+    fi
+done
+[[ $(readlink "$target/etc/systemd/system/caihong-grow-rootfs.service") == /dev/null ]] || { echo "legacy grow service is not masked" >&2; failed=1; }
+if grep -qx 'optional_denial=1' "$target/etc/caihong-rootfs-build-info"; then
+    for package in denial denial-flutter-engine; do
+        rpm_target -q "$package" >/dev/null || { echo "missing Denial package $package" >&2; failed=1; }
+    done
+    for path in usr/bin/deniald usr/bin/denial-session usr/share/wayland-sessions/denial.desktop usr/share/xdg-desktop-portal/denial-portals.conf etc/pki/rpm-gpg/RPM-GPG-KEY-denial; do
+        require_path "$path"
+    done
+    grep -Eq '^Exec=.*denial-session' "$target/usr/share/wayland-sessions/denial.desktop" || { echo "invalid Denial login entry" >&2; failed=1; }
+    if ! linkage=$(chroot "$target" /usr/bin/ldd -r /usr/bin/deniald 2>&1) || grep -Ei 'undefined symbol|not found' <<< "$linkage"; then
+        echo "Denial native runtime linkage failed" >&2; printf '%s\n' "$linkage" >&2; failed=1
+    fi
 fi
 # NEVRs alone do not prove the greeter can load. Validate relocations of
 # the actual login, setup and desktop executables and the library whose

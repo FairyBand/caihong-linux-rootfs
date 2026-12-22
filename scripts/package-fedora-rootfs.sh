@@ -34,11 +34,13 @@ selinux_mode=${SELINUX_MODE:-permissive}
 image_min_free_mib=${IMAGE_MIN_FREE_MIB:-2048}
 image_slack_percent=${IMAGE_SLACK_PERCENT:-25}
 sparse_image=${SPARSE_IMAGE:-1}
+include_denial=${INCLUDE_DENIAL:-1}
 force=${FORCE:-0}
 
 fail() { echo "package-fedora-rootfs: $*" >&2; exit 1; }
 [[ $selinux_mode == permissive || $selinux_mode == enforcing ]] || fail "SELINUX_MODE must be permissive or enforcing"
 [[ $sparse_image == 0 || $sparse_image == 1 ]] || fail "SPARSE_IMAGE must be 0 or 1"
+[[ $include_denial == 0 || $include_denial == 1 ]] || fail "INCLUDE_DENIAL must be 0 or 1"
 [[ $force == 0 || $force == 1 ]] || fail "FORCE must be 0 or 1"
 [[ $copr_priority =~ ^[0-9]+$ ]] || fail "COPR_PRIORITY must be a number"
 case "$image_min_free_mib:$image_slack_percent" in *[!0-9:]*|:*|*:) fail "invalid image sizing option" ;; esac
@@ -322,6 +324,33 @@ done
 for encoder in h264_vaapi hevc_vaapi; do
     grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+${encoder}[[:space:]]" "$work_dir/ffmpeg-encoders" || fail "stock FFmpeg lacks $encoder encoder"
 done
+# Keep the vendor's signed RPM pair together. Denial is a selectable Wayland
+# session, not a replacement display manager or a second kernel.
+if (( include_denial )); then
+    echo "installing official signed Denial Fedora 45 AArch64 desktop packages"
+    command -v gpg >/dev/null || fail "missing host gpg for Denial release-key verification"
+    denial_key="$work_dir/denial-repo-key.asc"
+    curl --fail --location --retry 4 --output "$denial_key" https://packages.denialwm.org/denial-repo-key.asc
+    mkdir -m 0700 "$work_dir/denial-gnupg"
+    denial_fpr=$(gpg --homedir "$work_dir/denial-gnupg" --batch --with-colons --show-keys "$denial_key" | awk -F: '$1=="pub"{primary=1;next} primary && $1=="fpr"{print $10;primary=0}')
+    [[ $denial_fpr == AE4108FA5E91E26BE0EE331E0F5B3AD16E023091 ]] || fail "unexpected Denial release key"
+    install -Dm0644 "$denial_key" "$rootfs/etc/pki/rpm-gpg/RPM-GPG-KEY-denial"
+    chroot "$rootfs" "${chroot_env[@]}" rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-denial
+    cat > "$rootfs/etc/yum.repos.d/denial.repo" <<'EOF'
+[denial]
+name=Denial signed public beta
+baseurl=https://packages.denialwm.org/rpm/fedora/$releasever/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-denial
+skip_if_unavailable=0
+includepkgs=denial,denial-flutter-engine,denial-plugin-manager
+EOF
+    # Do not use --allowerasing: the user's functional KDE must survive.
+    chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --from-repo=denial denial-0.7.6 denial-flutter-engine
+    chroot "$rootfs" rpm -q denial denial-flutter-engine
+fi
 chroot "$rootfs" "${chroot_env[@]}" dnf5 clean all
 
 # Hardware ISP owns the camera path. Drop distribution or older Copr software
@@ -375,17 +404,29 @@ else
 fi
 touch "$rootfs/.autorelabel"
 systemctl --root="$rootfs" enable --force NetworkManager.service bluetooth.service sshd.service \
-	iio-sensor-proxy.service caihong-ssc.service caihong-grow-rootfs.service caihong-bluetooth-autostart.service \
+	iio-sensor-proxy.service caihong-ssc.service caihong-bluetooth-autostart.service \
 	caihong-hardware-mac.service caihong-mark-boot-successful.service \
 	caihong-pen-autoconnect.timer caihong-pen-charge.timer caihong-pen-pair.timer \
 	caihong-keyboard.service caihong-charge.service caihong-greeter-autosleep.service power-profiles-daemon.service fstrim.timer
 systemctl --root="$rootfs" enable caihong-perf-tune.service caihong-resume.service
-systemctl --root="$rootfs" --global enable caihong-display-input.service caihong-volume-wake.service caihong-lockscreen-vkbd.service
+# These helpers use KDE-specific KWin/PowerDevil APIs; never run them in
+# Denial. Bind them to the Plasma workspace rather than every graphical session.
+systemctl --root="$rootfs" --global disable caihong-display-input.service caihong-volume-wake.service caihong-lockscreen-vkbd.service
+[[ -f "$rootfs/usr/lib/systemd/user/plasma-workspace.target" ]] || fail "missing Plasma workspace target"
+mkdir -p "$rootfs/etc/systemd/user/plasma-workspace.target.wants"
+for unit in caihong-display-input.service caihong-volume-wake.service caihong-lockscreen-vkbd.service; do
+    ln -sfn "/usr/lib/systemd/user/$unit" "$rootfs/etc/systemd/user/plasma-workspace.target.wants/$unit"
+done
+# fsck runs before the root becomes writable (boot cmdline ro); use the
+# distribution's mount-based idempotent growfs instead of label guessing.
+systemctl --root="$rootfs" disable caihong-grow-rootfs.service
+systemctl --root="$rootfs" mask caihong-grow-rootfs.service
+rm -f "$rootfs/var/lib/caihong-rootfs-grown"
 systemctl --root="$rootfs" disable gdm.service sddm.service tuned.service tuned-ppd.service caihong-hotspot.service caihong-adbd.service caihong-autocharge.service caihong-kernel-install.service 2>/dev/null || true
 systemctl --root="$rootfs" enable --force plasmalogin.service
 systemctl --root="$rootfs" set-default graphical.target
 cat > "$rootfs/etc/fstab" <<'EOF'
-LABEL=linux / ext4 rw,noatime 0 1
+LABEL=linux / ext4 rw,noatime,x-systemd.growfs 0 1
 EOF
 printf 'caihong\n' > "$rootfs/etc/hostname"
 printf 'LANG=en_US.UTF-8\n' > "$rootfs/etc/locale.conf"
@@ -396,6 +437,10 @@ for api in dev proc sys run; do umount --lazy "$rootfs/$api"; done
 umount --lazy "$rootfs"; rootfs_mounted=0
 
 printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=45\ndesktop=kde\nlogin_manager=plasmalogin\nvideo_backend=qcom-vaapi\n' > "$rootfs/etc/caihong-rootfs-build-info"
+printf 'optional_denial=%s\n' "$include_denial" >> "$rootfs/etc/caihong-rootfs-build-info"
+if (( include_denial )); then
+    chroot "$rootfs" rpm -q --qf 'denial_package=%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}\n' denial denial-flutter-engine >> "$rootfs/etc/caihong-rootfs-build-info"
+fi
 printf 'copr=%s\nselinux_mode=%s\nkernel_release=%s\n' "$copr_repo" "$selinux_mode" "$kernel_release" >> "$rootfs/etc/caihong-rootfs-build-info"
 if [[ -n $local_rpm_dir ]]; then printf 'package_source=local-ci\n' >> "$rootfs/etc/caihong-rootfs-build-info"; fi
 cat "$copr_installed" >> "$rootfs/etc/caihong-rootfs-build-info"
@@ -447,7 +492,12 @@ e2fsck -fn "$roundtrip"
 # claiming to reproduce the tablet firmware or its kernel.
 echo "testing ext4 growth on a larger disposable backing file"
 truncate -s "$((image_bytes + 4 * 1024 * 1024 * 1024))" "$roundtrip"
-resize2fs "$roundtrip"
+mount -o loop "$roundtrip" "$image_mount"; image_mounted=1
+growth_device=$(findmnt -nro SOURCE -T "$image_mount")
+[[ $growth_device == /dev/loop* ]] || fail "growth test did not use a disposable loop device"
+resize2fs "$growth_device"
+sync -f "$image_mount"
+umount "$image_mount"; image_mounted=0
 e2fsck -fn "$roundtrip"
 rm -f "$roundtrip"
 mv -- "$temporary" "$output"
