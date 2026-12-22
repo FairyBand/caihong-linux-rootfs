@@ -309,10 +309,10 @@ chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --allowerasing \
 chroot "$rootfs" "${chroot_env[@]}" ffmpeg -hide_banner -decoders > "$work_dir/ffmpeg-decoders"
 chroot "$rootfs" "${chroot_env[@]}" ffmpeg -hide_banner -encoders > "$work_dir/ffmpeg-encoders"
 for decoder in h264 hevc; do
-    grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+$decoder[[:space:]]" "$work_dir/ffmpeg-decoders" || fail "stock FFmpeg lacks $decoder decoder"
+    grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+${decoder}[[:space:]]" "$work_dir/ffmpeg-decoders" || fail "stock FFmpeg lacks $decoder decoder"
 done
 for encoder in h264_vaapi hevc_vaapi; do
-    grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+$encoder[[:space:]]" "$work_dir/ffmpeg-encoders" || fail "stock FFmpeg lacks $encoder encoder"
+    grep -Eq "^[[:space:]]*V[^[:space:]]*[[:space:]]+${encoder}[[:space:]]" "$work_dir/ffmpeg-encoders" || fail "stock FFmpeg lacks $encoder encoder"
 done
 chroot "$rootfs" "${chroot_env[@]}" dnf5 clean all
 
