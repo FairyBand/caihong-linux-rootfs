@@ -204,6 +204,14 @@ chroot "$rootfs" /usr/bin/true || fail "AArch64 chroot unavailable; use an AArch
 chroot_env=(/usr/bin/env -i HOME=/root LANG=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin SYSTEMD_OFFLINE=1)
 for variable in http_proxy https_proxy no_proxy; do [[ -n ${!variable:-} ]] && chroot_env+=("$variable=${!variable}"); done
 
+echo "synchronizing the stock Fedora userspace before adding Caihong RPMs"
+# The dated Fedora KDE disk image contains an older Qt/KF6 stack. Installing
+# only individual newer packages can mix KF6 KIO 6.33 with KCoreAddons
+# 6.31 and break the greeter (KFormat::formatByteSize undefined symbol).
+# Upgrade the coherent distro userspace while the device repo is still
+# disabled. The dedicated Caihong kernel and modules are installed below.
+chroot "$rootfs" "${chroot_env[@]}" dnf5 -y upgrade --refresh --exclude='kernel*' --setopt=install_weak_deps=False
+
 echo "installing Fedora packages and Caihong prerequisites"
 chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --setopt=install_weak_deps=False \
 	dnf5-plugins selinux-policy-targeted policycoreutils policycoreutils-python-utils \

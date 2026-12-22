@@ -120,6 +120,24 @@ else
 		fi
 	done
 fi
+# NEVRs alone do not prove the greeter can load. Validate relocations of
+# the actual login, setup and desktop executables and the library whose
+# missing KFormat symbol caused the first real-device boot failure.
+for elf in /usr/lib64/libKF6KIOWidgets.so.6 /usr/libexec/plasma-login-greeter \
+    /usr/bin/plasma-login-wallpaper /usr/libexec/plasma-setup /usr/bin/plasmashell; do
+    if [[ ! -e $target$elf ]]; then
+        missing "${elf#/}"
+        continue
+    fi
+    if ! linkage=$(chroot "$target" /usr/bin/ldd -r "$elf" 2>&1) ||
+        grep -Ei 'undefined symbol|not found' <<< "$linkage"; then
+        echo "KDE runtime linkage failed: $elf" >&2
+        printf '%s\n' "$linkage" >&2
+        failed=1
+    else
+        echo "KDE runtime linkage passed: $elf"
+    fi
+done
 mapfile -t releases < <(find "$target/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null)
 if (( ${#releases[@]} != 1 )); then
 	echo "Fedora rootfs must contain exactly one module release" >&2; failed=1
