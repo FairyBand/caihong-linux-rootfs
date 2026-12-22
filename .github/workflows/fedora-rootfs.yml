@@ -43,7 +43,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            alsa-utils android-sdk-libsparse-utils bc bison build-essential \
+            alsa-utils android-sdk-libsparse-utils bc bison build-essential cpio \
             ccache curl dwarves e2fsprogs file flex git kmod \
             m4 libarchive-tools libelf-dev libssl-dev qemu-user-static rpm \
             meson ninja-build python3 rsync shellcheck zstd createrepo-c
@@ -56,12 +56,56 @@ jobs:
       - name: Resolve Caihong dependencies
         run: scripts/checkout-dependencies.sh
 
+      # Save the validated kernel immediately, so a later RPM/rootfs error
+      # cannot force another full kernel build. Only exact input matches
+      # may be restored; no partial-key fallback.
+      - name: Record kernel build inputs
+        run: |
+          (gcc --version; ld --version; pahole --version; dpkg-query -W gcc binutils dwarves libssl-dev) > build/kernel-toolchain.txt
+          (cd firmware && sha256sum -c SHA256SUMS)
+
+      - name: Restore verified kernel output
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            modules-current
+            release
+          key: caihong-fedora45-kernel-arm64-v1-${{ hashFiles('build/dependencies.resolved.env', 'build/kernel-toolchain.txt', 'scripts/build-kernel-release.sh', 'scripts/build-boot-v2.sh', 'scripts/verify-caihong-release.py', 'packaging/kernel/**', 'caihong-direct-root*-cmdline.txt', 'firmware/SHA256SUMS') }}
+
       - name: Build SELinux-enabled kernel and boot images natively
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           jobs=$(nproc)
           JOBS=$jobs FORCE=1 \
             KERNEL_CC="ccache gcc" KERNEL_HOSTCC="ccache gcc" \
             scripts/build-kernel-release.sh
+
+      - name: Verify kernel output and module release
+        run: |
+          set -euo pipefail
+          kernel_release=$(cat release/KERNEL_RELEASE)
+          test -d "modules-current/lib/modules/$kernel_release"
+          sha256sum -c release/SHA256SUMS.boot
+          for label in linux userdata; do
+            scripts/verify-caihong-release.py "release/caihong-boot-$label-$kernel_release.img" \
+              --kernel "release/Image-$kernel_release" \
+              --dtb "release/sm8650-oneplus-caihong-$kernel_release.dtb" \
+              --config "release/config-$kernel_release" \
+              --module-tree modules-current --firmware-dir firmware \
+              --root-partlabel "$label" \
+              --manifest "release/caihong-boot-$label-$kernel_release.img.json"
+          done
+          rm -f "modules-current/lib/modules/$kernel_release/build" "modules-current/lib/modules/$kernel_release/source"
+
+      - name: Save verified kernel output
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            modules-current
+            release
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
 
       - name: Assemble isolated preview kernel payload
         run: scripts/build-kernel-payload.sh
