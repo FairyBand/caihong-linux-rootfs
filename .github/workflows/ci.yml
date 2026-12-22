@@ -2,7 +2,7 @@ name: Validate release sources
 
 on:
   push:
-    branches: [main, fedora]
+    branches: [fedora45-kde]
   pull_request:
 
 jobs:

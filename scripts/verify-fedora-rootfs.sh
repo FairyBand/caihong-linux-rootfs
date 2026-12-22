@@ -10,6 +10,8 @@ failed=0
 missing() { echo "missing Fedora rootfs path: /$1" >&2; failed=1; }
 require_path() { [[ -e $target/$1 || -L $target/$1 ]] || missing "$1"; }
 
+grep -Eq '^VERSION_ID="?45"?$' "$target/usr/lib/os-release" 2>/dev/null || { echo "rootfs is not Fedora 45" >&2; failed=1; }
+grep -qx 'desktop=kde' "$target/etc/caihong-rootfs-build-info" 2>/dev/null || { echo "missing KDE metadata" >&2; failed=1; }
 grep -qx 'ID=fedora' "$target/usr/lib/os-release" 2>/dev/null || { echo "rootfs is not Fedora" >&2; failed=1; }
 grep -qx 'SELINUXTYPE=targeted' "$target/etc/selinux/config" 2>/dev/null || { echo "SELinux targeted policy is not configured" >&2; failed=1; }
 grep -Eq '^SELINUX=(permissive|enforcing)$' "$target/etc/selinux/config" 2>/dev/null || { echo "invalid SELinux mode" >&2; failed=1; }
@@ -17,6 +19,10 @@ grep -qx 'distribution=fedora' "$target/etc/caihong-rootfs-build-info" 2>/dev/nu
 grep -qx 'LABEL=linux / ext4 rw,noatime 0 1' "$target/etc/fstab" 2>/dev/null || { echo "root filesystem fstab entry is not configured for LABEL=linux" >&2; failed=1; }
 for path in \
 	etc/selinux/config \
+	usr/lib/systemd/system/caihong-perf-tune.service \
+	usr/lib/systemd/system/caihong-resume.service \
+	usr/lib/systemd/user/caihong-display-input.service \
+	usr/lib/systemd/system-sleep/caihong-perf-tune \
 	etc/systemd/sleep.conf.d/10-caihong-s2idle.conf \
 	usr/lib/systemd/system/caihong-ssc.service \
 	usr/lib/systemd/system/iio-sensor-proxy.service.d/caihong-ssc.conf \
@@ -25,7 +31,7 @@ for path in \
 	usr/lib/linux-caihong/kernel-release usr/lib/linux-caihong/install-current-slot \
 	usr/local/sbin/qbootctl usr/local/libexec/caihong-nvram-mac \
 	usr/lib/firmware/updates/qcom/sm8650/SM8650-MTP-tplg.bin \
-	usr/lib/firmware/qcom/sm8650/CAMERA_ICP.mbn \
+	usr/lib/firmware/updates/qcom/sm8650/CAMERA_ICP.mbn \
 	usr/lib/udev/rules.d/99-caihong-flashlight.rules \
 	etc/modules-load.d/caihong.conf; do
 	require_path "$path"
@@ -43,6 +49,7 @@ for module in snd-pcm snd-pcm-dmaengine snd-soc-core snd-q6apm q6prm \
 		failed=1
 	fi
 done
+if ! grep -qx 'package_source=local-ci' "$target/etc/caihong-rootfs-build-info"; then
 if ! grep -RqsE 'fairyband[^[:space:]/:]*[:/]caihong|fairyband/caihong' \
 	"$target/etc/yum.repos.d" "$target/etc/dnf" 2>/dev/null; then
 	echo "Caihong Copr repository is not configured" >&2
@@ -51,6 +58,7 @@ fi
 if ! grep -qsE '^priority=[0-9]+$' "$target/etc/dnf/repos.override.d/90-caihong-copr.repo"; then
 	echo "Caihong Copr priority override is missing" >&2
 	failed=1
+fi
 fi
 # The builder records every Copr package it installed, with the Copr EVR.
 mapfile -t copr_records < <(sed -n 's/^copr_package=//p' "$target/etc/caihong-rootfs-build-info" 2>/dev/null)
@@ -67,21 +75,19 @@ if printf '%s\n' "${copr_records[@]}" | grep -Eq '^libcamera-ipa( |$)'; then
 	echo "build metadata still lists the obsolete software ISP package libcamera-ipa" >&2
 	failed=1
 fi
-# Standalone camera applications are left out; GNOME uses Snapshot via PipeWire.
-if printf '%s\n' "${copr_records[@]}" | grep -Eq '^(plasma-camera|libcamera-qcam)(-debuginfo|-debugsource)? '; then
-	echo "build metadata lists an excluded camera application" >&2
-	failed=1
+# KDE diagnostics can use QCam; debug/devel payloads are not installed from the preview repo.
+if printf '%s\n' "${copr_records[@]}" | grep -Eq '(-debuginfo|-debugsource|-devel) '; then
+	echo "build metadata contains development/debug payloads" >&2; failed=1
 fi
 if ! command -v rpm >/dev/null 2>&1; then
-	echo "rpm is required to verify installed Fedora packages" >&2
-	failed=1
+	echo "rpm is required to verify installed Fedora packages" >&2; failed=1
 else
-	for package in plasma-camera libcamera-qcam; do
-		if rpm --root "$target" -q "$package" >/dev/null 2>&1; then
-			echo "excluded camera application $package is installed" >&2
-			failed=1
-		fi
+	for package in plasma-desktop plasma-workspace sddm konsole fcitx5 fcitx5-chinese-addons; do
+		rpm --root "$target" -q "$package" >/dev/null 2>&1 || { echo "missing KDE package $package" >&2; failed=1; }
 	done
+	if rpm --root "$target" -q libcamera-ipa-debuginfo >/dev/null 2>&1; then
+		echo "obsolete libcamera-ipa-debuginfo present" >&2; failed=1
+	fi
 	for record in "${copr_records[@]}"; do
 		package=${record%% *} expected=${record#* }
 		package_evr=$(rpm --root "$target" -q --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' "$package" 2>/dev/null || true)

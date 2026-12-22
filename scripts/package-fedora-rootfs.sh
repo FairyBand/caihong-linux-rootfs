@@ -11,17 +11,20 @@ kernel_release=${KERNEL_RELEASE:-}
 [[ -n $kernel_release ]] || [[ -f $kernel_release_file ]] || { echo "missing release/KERNEL_RELEASE" >&2; exit 1; }
 [[ -n $kernel_release ]] || kernel_release=$(<"$kernel_release_file")
 output=${1:-"$release_dir/caihong-fedora-rootfs-$kernel_release.ext4.sparse.img"}
-fedora_image=${FEDORA_IMAGE:-"$project_dir/downloads/Fedora-Workstation-Disk-44-1.7.aarch64.raw.xz"}
-fedora_image_url=${FEDORA_IMAGE_URL:-"https://download.fedoraproject.org/pub/fedora/linux/releases/44/Workstation/aarch64/images/Fedora-Workstation-Disk-44-1.7.aarch64.raw.xz"}
-fedora_image_sha256=${FEDORA_IMAGE_SHA256:-0361c13141e6f57e24d6ee5227066c33a45f7f92a95f41d0bbd343e4fd05da18}
+fedora_image=${FEDORA_IMAGE:-"$project_dir/downloads/Fedora-KDE-Desktop-Disk-45-1.4.aarch64.raw.xz"}
+fedora_image_url=${FEDORA_IMAGE_URL:-"https://download.fedoraproject.org/pub/fedora/linux/releases/45/KDE/aarch64/images/Fedora-KDE-Desktop-Disk-45-1.4.aarch64.raw.xz"}
+fedora_image_sha256=${FEDORA_IMAGE_SHA256:-457aab551cc4e1f11263013462b239c54e0a7c84b060cf434d4285ce4ae73f82}
 module_tree=${MODULE_TREE:-"$project_dir/modules-current"}
-copr_repo=${COPR_REPO:-fairyband/caihong}
+copr_repo=${COPR_REPO:-fairyband/caihong-fedora45-preview}
+local_rpm_dir=${LOCAL_RPM_DIR:-}
+# Never consume the existing Fedora 44 production Copr for a preview.
+[[ $copr_repo != fairyband/caihong ]] || { echo "refusing production Copr in Fedora 45 preview" >&2; exit 1; }
 copr_repo_id="copr:copr.fedorainfracloud.org:${copr_repo//\//:}"
-# Install every binary package in the Copr by default, including devel and
-# debug packages, except standalone camera applications and the obsolete
-# software-ISP IPA subpackage. GNOME uses Snapshot through PipeWire. Set
-# COPR_EXCLUDE_REGEX to omit further names.
-copr_app_exclude_regex='^(plasma-camera|libcamera-qcam|libcamera-ipa)(-debuginfo|-debugsource)?$'
+# A daily-use image does not need debug, source or development subpackages.
+# QCam remains available for hardware ISP validation.
+copr_app_exclude_regex='(-debuginfo|-debugsource|-devel)$|^libcamera-ipa($|-)'
+[[ ${INCLUDE_DROIDLOOM:-0} == 1 ]] || copr_app_exclude_regex+='|^droidloom-'
+[[ ${INCLUDE_KDE_OSK:-0} == 1 ]] || copr_app_exclude_regex+='|^kde-osk($|-)'
 copr_exclude_regex=$copr_app_exclude_regex${COPR_EXCLUDE_REGEX:+|$COPR_EXCLUDE_REGEX}
 # Repository priority 10 beats Fedora's default 99: a package name present in
 # the Copr is always taken from the Copr, even when Fedora has a newer EVR.
@@ -70,7 +73,7 @@ work_dir=$(mktemp -d "$project_dir/build/fedora-rootfs.XXXXXX")
 source_raw="$work_dir/fedora.raw"; source_mount="$work_dir/source-mount"
 rootfs="$work_dir/rootfs"; image_mount="$work_dir/image-mount"; raw_image="$work_dir/rootfs.raw.img"
 source_loop=; source_partition_loop=; source_mounted=0; rootfs_mounted=0; image_mounted=0
-source_offset=; source_size=
+source_offset=; source_size=; source_fstype=
 
 cleanup()
 {
@@ -126,12 +129,14 @@ if [[ -z $source_partition ]]; then
 				source_partition=$source_raw
 				source_offset=$partition_offset
 				source_size=$partition_size
+				source_fstype=btrfs
 				break
 				;;
 			ext4|xfs)
 				if [[ -z $fallback_offset ]]; then
 					fallback_offset=$partition_offset
 					fallback_size=$partition_size
+					fallback_fstype=$partition_fstype
 				fi
 				;;
 		esac
@@ -140,6 +145,7 @@ if [[ -z $source_partition ]]; then
 		source_partition=$source_raw
 		source_offset=$fallback_offset
 		source_size=$fallback_size
+		source_fstype=$fallback_fstype
 	fi
 	if [[ -z $source_partition ]]; then
 		source_partition=$(lsblk -lnpo NAME,FSTYPE "$source_loop" | awk '$2 == "ext4" || $2 == "xfs" { print $1; exit }')
@@ -153,7 +159,11 @@ if [[ -n $source_offset ]]; then
 	losetup -d "$source_loop"; source_loop=
 	source_partition_loop=$(losetup --find --show --read-only \
 		--offset "$source_offset" --sizelimit "$source_size" "$source_partition")
-	mount -o ro,subvol=root "$source_partition_loop" "$source_mount"
+	if [[ $source_fstype == btrfs ]]; then
+		mount -o ro,subvol=root "$source_partition_loop" "$source_mount"
+	else
+		mount -o ro "$source_partition_loop" "$source_mount"
+	fi
 elif ! mount -o ro "$source_partition" "$source_mount"; then
 	# Some Fedora Workstation images expose the root filesystem as a Btrfs
 	# subvolume and reject a plain mount of the partition.
@@ -167,6 +177,7 @@ if [[ -z $source_offset && ! -f "$source_mount/usr/lib/os-release" ]] &&
 fi
 [[ -f "$source_mount/usr/lib/os-release" ]] || fail "Fedora source has no os-release"
 grep -q '^ID=fedora$' "$source_mount/usr/lib/os-release" || fail "source is not Fedora"
+grep -Eq '^VERSION_ID="?45"?$' "$source_mount/usr/lib/os-release" || fail "source is not Fedora 45"
 rsync -aHAX --numeric-ids "$source_mount/" "$rootfs/"
 umount "$source_mount"; source_mounted=0
 if [[ -n $source_loop ]]; then
@@ -175,6 +186,8 @@ fi
 if [[ -n $source_partition_loop ]]; then
 	losetup -d "$source_partition_loop"; source_partition_loop=
 fi
+
+rm -f -- "$source_raw"
 
 resolver_saved=0
 if [[ -e $rootfs/etc/resolv.conf || -L $rootfs/etc/resolv.conf ]]; then
@@ -195,13 +208,23 @@ echo "installing Fedora packages and Caihong prerequisites"
 chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --setopt=install_weak_deps=False \
 	dnf5-plugins selinux-policy-targeted policycoreutils policycoreutils-python-utils \
 	NetworkManager bluez bluez-tools dnsmasq e2fsprogs hostapd iio-sensor-proxy \
-	libqmi libqrtr-glib protobuf-c openssh-server alsa-utils python3-gobject
+	libqmi libqrtr-glib protobuf-c openssh-server alsa-utils python3-gobject \
+	fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk konsole sddm plasma-desktop
 
 # Enable Copr before any libcamera package enters the image, so the solver
 # cannot first install Fedora's implementation and leave a mixed transaction.
-if ! chroot "$rootfs" "${chroot_env[@]}" dnf5 copr enable --assumeyes "$copr_repo"; then
+if [[ -n $local_rpm_dir ]]; then
+	local_rpm_dir=$(realpath "$local_rpm_dir")
+	[[ -d $local_rpm_dir ]] || fail "missing LOCAL_RPM_DIR"
+	command -v createrepo_c >/dev/null || fail "createrepo_c required for local packages"
+	mkdir -p "$rootfs/tmp/caihong-local-repo" "$rootfs/etc/yum.repos.d"
+	find "$local_rpm_dir" -type f -name '*.rpm' ! -name '*.src.rpm' -exec cp -t "$rootfs/tmp/caihong-local-repo" {} +
+	createrepo_c "$rootfs/tmp/caihong-local-repo"
+	copr_repo_id=caihong-preview-local
+	printf '%s\n' "[$copr_repo_id]" "name=Caihong local CI packages" "baseurl=file:///tmp/caihong-local-repo" "enabled=1" "gpgcheck=0" > "$rootfs/etc/yum.repos.d/caihong-preview-local.repo"
+elif ! chroot "$rootfs" "${chroot_env[@]}" dnf5 copr enable --assumeyes "$copr_repo"; then
 	mkdir -p "$rootfs/etc/yum.repos.d"
-	base_url="https://download.copr.fedorainfracloud.org/results/$copr_repo/fedora-44-aarch64"
+	base_url="https://download.copr.fedorainfracloud.org/results/$copr_repo/fedora-45-aarch64"
 	printf '%s\n' \
 	"[$copr_repo_id]" \
 	"name=Caihong Copr ($copr_repo)" "baseurl=$base_url/" "enabled=1" \
@@ -218,9 +241,9 @@ if [[ -x $rootfs/usr/sbin/resize2fs ]]; then
 	sed -i 's#/usr/bin/resize2fs#/usr/sbin/resize2fs#' "$rootfs/etc/systemd/system/caihong-grow-rootfs.service"
 fi
 
-# Install every binary package published in the Copr, not a fixed list, so a
+# Install runtime binary packages published in the selected repo, so a
 # package added to the Copr reaches the next image without editing this
-# script.  The Fedora Workstation source image already contains Fedora builds
+# script.  The Fedora KDE source image already contains Fedora builds
 # of some of these names (libcamera, ffmpeg-free libraries), so the exact Copr
 # builds are installed with rpm: --oldpackage replaces a newer Fedora EVR and
 # --replacefiles is required because the device packages intentionally own a
@@ -252,10 +275,11 @@ echo "installing ${#copr_packages[@]} Copr packages: ${copr_packages[*]}"
 
 rpm_stage=/tmp/caihong-copr-rpms
 copr_key_stage=/tmp/caihong-copr-key.gpg
-curl --fail --location --retry 4 \
-	--output "$rootfs$copr_key_stage" \
-	"https://download.copr.fedorainfracloud.org/results/$copr_repo/pubkey.gpg"
-chroot "$rootfs" "${chroot_env[@]}" rpm --import "$copr_key_stage"
+if [[ -z $local_rpm_dir ]]; then
+	curl --fail --location --retry 4 --output "$rootfs$copr_key_stage" \
+		"https://download.copr.fedorainfracloud.org/results/$copr_repo/pubkey.gpg"
+	chroot "$rootfs" "${chroot_env[@]}" rpm --import "$copr_key_stage"
+fi
 rm -rf -- "$rootfs$rpm_stage"
 install -d -m 0755 "$rootfs$rpm_stage"
 chroot "$rootfs" "${chroot_env[@]}" dnf5 download --resolve "${copr_setopt[@]}" \
@@ -284,16 +308,24 @@ while read -r package package_evr; do
 	printf 'copr_package=%s %s\n' "$package" "$package_evr" >> "$copr_installed"
 done < "$copr_list.sorted"
 package=
-[[ -f "$rootfs/etc/dnf/repos.override.d/90-caihong-copr.repo" ]] ||
-	fail "caihong-device-support did not install the Copr priority override"
+if [[ -n $local_rpm_dir ]]; then
+	# Local build repo exists only during assembly; do not ship an invalid URL
+	# or accidentally enable the existing production Fedora 44 project.
+	rm -rf "$rootfs/tmp/caihong-local-repo"
+	rm -f "$rootfs/etc/yum.repos.d/caihong-preview-local.repo" "$rootfs/etc/dnf/repos.override.d/90-caihong-copr.repo"
+else
+	[[ -f "$rootfs/etc/dnf/repos.override.d/90-caihong-copr.repo" ]] || fail "missing preview Copr override"
+fi
 chroot "$rootfs" "${chroot_env[@]}" dnf5 clean all
 
 # Hardware ISP owns the camera path. Drop distribution or older Copr software
 # ISP payloads even if a previous package still owns them.
 echo "removing software ISP leftovers"
-if chroot "$rootfs" rpm -q libcamera-ipa >/dev/null 2>&1; then
-	chroot "$rootfs" rpm -e --nodeps libcamera-ipa
-fi
+for obsolete in libcamera-ipa libcamera-ipa-debuginfo; do
+	if chroot "$rootfs" rpm -q "$obsolete" >/dev/null 2>&1; then
+		fail "obsolete $obsolete remains after package transaction"
+	fi
+done
 obsolete_isp=(
 	usr/lib/libcamera/ipa/ipa_soft_simple.so
 	usr/lib/libcamera/ipa/ipa_soft_simple.so.sign
@@ -325,6 +357,19 @@ install -m 0644 "$release_dir/caihong-boot-linux-$kernel_release.img" "$rootfs/u
 install -m 0644 "$release_dir/caihong-boot-userdata-$kernel_release.img" "$rootfs/usr/lib/linux-caihong/boot-userdata.img"
 printf '%s\n' "$kernel_release" > "$rootfs/usr/lib/linux-caihong/kernel-release"
 
+# Remove exact duplicate /etc units copied with the historic overlay. An /etc
+# copy would shadow updated RPM-owned unit files in /usr/lib. Leave locally
+# differing units untouched; all shipped config is scoped to this new image.
+for unit in "$rootfs"/etc/systemd/system/caihong-*.service "$rootfs"/etc/systemd/system/caihong-*.timer "$rootfs"/etc/systemd/user/caihong-*.service; do
+    [[ -f $unit && ! -L $unit ]] || continue
+    relative=${unit#"$rootfs/etc/"}
+    if [[ -f $rootfs/usr/lib/$relative ]] && cmp -s "$unit" "$rootfs/usr/lib/$relative"; then
+        rm -f -- "$unit"
+    fi
+done
+# Remove broken overlay symlinks before systemctl generates RPM-backed ones.
+find "$rootfs/etc/systemd/system" -type l -lname '../caihong-*' -exec sh -c 'for p; do [ -e "$p" ] || rm -f -- "$p"; done' sh {} +
+
 echo "configuring Fedora SELinux and systemd"
 selinux_config="$rootfs/etc/selinux/config"
 if [[ -f $selinux_config ]]; then
@@ -336,11 +381,15 @@ else
 	printf 'SELINUX=%s\nSELINUXTYPE=targeted\n' "$selinux_mode" > "$selinux_config"
 fi
 touch "$rootfs/.autorelabel"
-systemctl --root="$rootfs" enable NetworkManager.service bluetooth.service sshd.service \
+systemctl --root="$rootfs" enable --force NetworkManager.service bluetooth.service sshd.service \
 	iio-sensor-proxy.service caihong-ssc.service caihong-grow-rootfs.service caihong-bluetooth-autostart.service \
 	caihong-hardware-mac.service caihong-mark-boot-successful.service caihong-hotspot.service \
 	caihong-pen-autoconnect.timer caihong-pen-charge.timer caihong-pen-pair.timer \
 	caihong-keyboard.service caihong-kernel-install.service 2>/dev/null || true
+systemctl --root="$rootfs" enable caihong-perf-tune.service caihong-resume.service
+systemctl --root="$rootfs" --global enable caihong-display-input.service caihong-volume-wake.service
+systemctl --root="$rootfs" disable gdm.service 2>/dev/null || true
+systemctl --root="$rootfs" enable --force sddm.service
 systemctl --root="$rootfs" set-default graphical.target
 cat > "$rootfs/etc/fstab" <<'EOF'
 LABEL=linux / ext4 rw,noatime 0 1
@@ -353,8 +402,9 @@ if (( resolver_saved )); then cp -a --no-dereference "$work_dir/resolv.conf.orig
 for api in dev proc sys run; do umount --lazy "$rootfs/$api"; done
 umount --lazy "$rootfs"; rootfs_mounted=0
 
-printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=44\n' > "$rootfs/etc/caihong-rootfs-build-info"
+printf 'device=caihong\narchitecture=aarch64\ndistribution=fedora\nfedora_release=45\ndesktop=kde\n' > "$rootfs/etc/caihong-rootfs-build-info"
 printf 'copr=%s\nselinux_mode=%s\nkernel_release=%s\n' "$copr_repo" "$selinux_mode" "$kernel_release" >> "$rootfs/etc/caihong-rootfs-build-info"
+if [[ -n $local_rpm_dir ]]; then printf 'package_source=local-ci\n' >> "$rootfs/etc/caihong-rootfs-build-info"; fi
 cat "$copr_installed" >> "$rootfs/etc/caihong-rootfs-build-info"
 chmod 0644 "$rootfs/etc/caihong-rootfs-build-info"
 rm -f -- "$rootfs/etc/machine-id"; : > "$rootfs/etc/machine-id"
@@ -369,6 +419,7 @@ mkfs.ext4 -q -F -L linux -m 0 -E lazy_itable_init=0,lazy_journal_init=0 "$raw_im
 mount -o loop "$raw_image" "$image_mount"; image_mounted=1
 rsync -aHAX --numeric-ids "$rootfs/" "$image_mount/"; sync -f "$image_mount"
 umount "$image_mount"; image_mounted=0; e2fsck -fn "$raw_image"
+rm -rf -- "$rootfs"
 [[ $(blkid -s LABEL -o value "$raw_image") == linux ]] || fail "wrong ext4 label"
 if (( sparse_image )); then img2simg "$raw_image" "$temporary"; else mv "$raw_image" "$temporary"; fi
 mv -- "$temporary" "$output"

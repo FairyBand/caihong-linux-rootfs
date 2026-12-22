@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
-name: Build Fedora Caihong rootfs
+name: Build Fedora 45 KDE Caihong preview
 
 on:
+  push:
+    branches: [fedora45-kde]
+    paths:
+      - 'scripts/**'
+      - 'rootfs/**'
+      - 'packaging/**'
+      - 'dependencies.env'
+      - '.github/workflows/fedora-rootfs.yml'
   workflow_dispatch:
     inputs:
       selinux_mode:
@@ -14,7 +22,7 @@ on:
         default: permissive
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: caihong-fedora-rootfs-${{ github.ref }}
@@ -25,6 +33,7 @@ jobs:
     # Fedora's source root and the target image are both AArch64.  Build on
     # GitHub's native ARM64 runner so the chroot uses native execution; the
     # local x86_64 path remains supported through qemu-aarch64-static.
+    if: github.ref == 'refs/heads/fedora45-kde'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     steps:
@@ -37,7 +46,7 @@ jobs:
             alsa-utils android-sdk-libsparse-utils bc bison build-essential \
             ccache curl dwarves e2fsprogs file flex git kmod \
             m4 libarchive-tools libelf-dev libssl-dev qemu-user-static rpm \
-            meson ninja-build python3 rsync shellcheck zstd
+            meson ninja-build python3 rsync shellcheck zstd createrepo-c
 
       - name: Confirm native ARM64 runner
         run: |
@@ -54,17 +63,32 @@ jobs:
             KERNEL_CC="ccache gcc" KERNEL_HOSTCC="ccache gcc" \
             scripts/build-kernel-release.sh
 
-      - name: Build Fedora Workstation rootfs from Copr and overlay
+      - name: Assemble isolated preview kernel payload
+        run: scripts/build-kernel-payload.sh
+
+      - name: Checkout Fedora 45 RPM sources (preview branch only)
+        uses: actions/checkout@v4
+        with:
+          repository: FairyBand/caihong-fedora-rpms
+          ref: fedora45-kde
+          path: preview-rpms
+          persist-credentials: false
+
+      - name: Build preview RPMs in Fedora 45 ARM64 container
         run: |
-          # package-fedora-rootfs.sh performs the validated build sequence:
-          # copy the Fedora raw Btrfs content source, overlay the local device
-          # integration, download every device/camera RPM from Copr, skip only
-          # source RPMs, install caihong-ssc without its malformed %prein, and
-          # rebuild the final Android direct-root image as ext4.
-          test "$(cat release/KERNEL_RELEASE)" != ""
-          sudo -E env FORCE=1 SELINUX_MODE="${{ inputs.selinux_mode }}" \
+          mkdir -p preview-rpm-output
+          docker run --rm \
+            -v "$PWD:/source:ro" -v "$PWD/preview-rpm-output:/output" \
+            registry.fedoraproject.org/fedora:45 \
+            bash /source/preview-rpms/scripts/build-fedora45-preview.sh /source /output
+          sudo chown -R "$USER:$USER" preview-rpm-output
+
+      - name: Build Fedora 45 KDE rootfs from isolated local RPMs
+        run: |
+          test -s release/KERNEL_RELEASE
+          sudo -E env FORCE=1 SELINUX_MODE="${{ inputs.selinux_mode || 'permissive' }}" \
             MODULE_TREE="$PWD/modules-current" RELEASE_DIR="$PWD/release" \
-            COPR_REPO=fairyband/caihong scripts/package-fedora-rootfs.sh
+            LOCAL_RPM_DIR="$PWD/preview-rpm-output" scripts/package-fedora-rootfs.sh
           sudo chown -R "$USER:$USER" release
 
       - name: Verify dual-boot flash artifacts
@@ -80,19 +104,10 @@ jobs:
             > release/SHA256SUMS.fedora
           cat release/SHA256SUMS.fedora
 
-      - name: Assemble the Copr kernel payload archive
-        run: |
-          # caihong-kernel-payload is built by Copr from a source archive rather
-          # than from this repository, because the kernel build and the Android
-          # boot images happen here.  Publish the archive so the RPM repository
-          # can hand it to Copr without a manual copy.
-          scripts/build-kernel-payload.sh
-          cat "release/$(cat release/KERNEL_PAYLOAD)"
-
       - name: Upload Fedora rootfs artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: caihong-fedora-${{ github.run_id }}
+          name: caihong-fedora45-kde-preview-${{ github.run_id }}
           path: |
             release/caihong-fedora-rootfs-*.ext4.sparse.img
             release/caihong-boot-*.img
@@ -103,37 +118,7 @@ jobs:
             release/KERNEL_RELEASE
             release/KERNEL_PAYLOAD
             release/config-*
+            preview-rpm-output/*.rpm
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-
-      - name: Publish the kernel payload for Copr
-        # A workflow artifact expires, and the RPM repository is only rebuilt
-        # when someone remembers to sync.  Keep the payload on a rolling tag so
-        # the RPM workflow can always fetch the current one.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          payload="release/$(cat release/KERNEL_PAYLOAD)"
-          name=$(basename "$payload")
-          test -f "$payload"
-
-          if ! gh release view kernel-payload >/dev/null 2>&1; then
-            gh release create kernel-payload \
-              --title "Caihong kernel payload" \
-              --notes "Rolling release. The asset is the kernel payload built from the current fedora branch; the RPM repository fetches it by name."
-          fi
-          gh release upload kernel-payload --clobber "$payload"
-
-          # The tag must name exactly one payload: the RPM spec derives the
-          # package version from the file name, so a stale asset would let two
-          # different kernels look like the same package.
-          gh release view kernel-payload --json assets --jq '.assets[].name' \
-            | while read -r asset; do
-              if [ "$asset" != "$name" ]; then
-                echo "removing stale payload $asset"
-                gh release delete-asset kernel-payload --yes "$asset"
-              fi
-            done
-          gh release view kernel-payload --json assets --jq '.assets[].name'
